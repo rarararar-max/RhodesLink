@@ -59,6 +59,7 @@ class BackupRestoreCoordinator(
         var safetyBackup: File? = null
         var manifest: BackupManifest? = null
         var previousSettings: Map<String, String>? = null
+        var previousThoughts: Map<String, String>? = null
         var restoreInput: File? = null
         try {
             onProgress(BackupRestoreProgress(BackupRestoreStage.VALIDATING, "正在校验备份文件"))
@@ -100,6 +101,17 @@ class BackupRestoreCoordinator(
                     previousSettings = PortableSettings.snapshot(repository, settings)
                     PortableSettings.clearForRestore(repository, settings)
                 }
+                if (options.contentSelection.normalized().chats) {
+                    previousThoughts = buildMap {
+                        repository.getAllSessionsSync().forEach { session ->
+                            listOf("inner_thought_${session.id}", "body_touch_live_${session.id}").forEach { key -> put(key, "s:${settings.getString(key, "")}") }
+                        }
+                    }
+                    repository.getAllSessionsSync().forEach {
+                        com.rhodes.privatechat.viewmodel.shared.InnerThoughtStore(settings).clear(it.id)
+                        settings.remove("body_touch_live_${it.id}")
+                    }
+                }
                 // Role prompt slots and similar role-local preferences travel with the role
                 // category even when the user keeps their current global app settings.
                 applySettings(restoredPayload.content.settings.orEmpty())
@@ -107,6 +119,7 @@ class BackupRestoreCoordinator(
             } catch (e: Exception) {
                 mediaDirectory.deleteRecursively()
                 previousSettings?.let(::applySettings)
+                previousThoughts?.let(::applySettings)
                 throw e
             }
 

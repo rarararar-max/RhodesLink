@@ -13,7 +13,8 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     segmentGroup TEXT NOT NULL DEFAULT '',
     intimacyChange INTEGER NOT NULL DEFAULT 0,
     timestamp INTEGER NOT NULL DEFAULT 0,
-    isMe INTEGER NOT NULL
+    isMe INTEGER NOT NULL,
+    quoteJson TEXT
 );
 
 CREATE INDEX IF NOT EXISTS chat_messages_session_timestamp_id
@@ -73,8 +74,8 @@ WHERE sessionId = ?
 ORDER BY day DESC;
 
 insertMessage:
-INSERT INTO chat_messages(id, sessionId, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+INSERT INTO chat_messages(id, sessionId, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe, quoteJson)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 deleteSessionMessages:
 DELETE FROM chat_messages WHERE sessionId = ?;
@@ -93,12 +94,12 @@ deleteAllMessages:
 DELETE FROM chat_messages;
 
 insertAllMessages:
-INSERT INTO chat_messages(id, sessionId, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+INSERT INTO chat_messages(id, sessionId, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe, quoteJson)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 insertMessageIfAbsent:
-INSERT OR IGNORE INTO chat_messages(id, sessionId, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+INSERT OR IGNORE INTO chat_messages(id, sessionId, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe, quoteJson)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 updateContent:
 UPDATE chat_messages SET content = ? WHERE id = ?;

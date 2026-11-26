@@ -42,6 +42,12 @@ class BackupMediaCollector(private val context: Context) {
 
     private fun referencedUris(payload: BackupPayload): Sequence<String> = sequence {
         yield(decodePortableString(payload.content.settings?.get("user_avatar_uri").orEmpty()))
+        for ((key, encoded) in payload.content.settings.orEmpty()) {
+            if (key.startsWith("body_touch_config_")) {
+                val config = com.rhodes.privatechat.shared.model.BodyTouchCodec.decode(decodePortableString(encoded))
+                yield(config.frontImage); yield(config.backImage)
+            }
+        }
         for (operator in payload.content.operators.orEmpty()) yield(operator.avatarUri)
         for (session in payload.content.sessions.orEmpty()) yield(session.avatarUri)
         for (gift in payload.giftRecords) yield(gift.imageUri)

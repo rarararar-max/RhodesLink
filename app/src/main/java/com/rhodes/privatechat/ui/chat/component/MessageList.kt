@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
@@ -102,6 +103,7 @@ fun MessageList(
     onRecall: (Long, Int) -> Unit,
     onRegenerate: ((Long) -> Unit)? = null,
     onContinue: ((Long) -> Unit)? = null,
+    onQuote: ((ChatUiMessage) -> Unit)? = null,
     onRetry: ((Long) -> Unit)? = null,
     onSenderClick: ((String) -> Unit)? = null,
     progressiveDisplay: Boolean = false,
@@ -343,6 +345,7 @@ fun MessageList(
                     message = msg,
                     showTime = showTime,
                     onRecall = { onRecall(msg.originalMessageId, msg.segmentIndex) },
+                    onQuote = onQuote,
                     onRegenerate = if (onRegenerate != null && !msg.isMe) { { onRegenerate(msg.originalMessageId) } } else null,
                     onContinue = if (onContinue != null && !msg.isMe && !msg.isSystem && msg.originalMessageId == latestRoleReplyId) { { onContinue(msg.originalMessageId) } } else null,
                     onRetry = if (onRetry != null && (msg.isSendFailed || msg.giftReplyFailed)) { { onRetry(msg.originalMessageId) } } else null,
@@ -380,6 +383,7 @@ private fun MessageBubble(
     message: ChatUiMessage,
     showTime: Boolean,
     onRecall: () -> Unit,
+    onQuote: ((ChatUiMessage) -> Unit)?,
     onRegenerate: (() -> Unit)?,
     onContinue: (() -> Unit)?,
     onRetry: (() -> Unit)?,
@@ -516,10 +520,13 @@ private fun MessageBubble(
                                  }
                             }
                         } else {
+                            Column {
+                            com.rhodes.privatechat.shared.model.MessageQuote.parse(message.quoteJson)?.let { QuotePreview(it) }
                             Text(message.content.ifEmpty { if (isMe) "" else "..." },
                                 fontSize = if (onSenderClick != null) 15.sp else 16.sp,
                                 color = if (isMe) TextPrimary else TextPrimary,
                                 fontWeight = FontWeight.Normal)
+                            }
                         }
                     }
                     if (isSpeaking) {
@@ -553,6 +560,9 @@ private fun MessageBubble(
 
             // 上下文菜单
             ThemedDropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                if (onQuote != null && message.imageUri.isBlank() && message.content.isNotBlank() && !message.isSendFailed && !message.isArchived) {
+                    DropdownMenuItem(text = { Row { Icon(Icons.Default.FormatQuote, null, tint = TextPrimary, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(8.dp)); Text("引用", color = TextPrimary) } }, onClick = { showMenu = false; onQuote(message) })
+                }
                 DropdownMenuItem(text = { Row { Icon(Icons.Default.ContentCopy, null, tint = TextPrimary, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(8.dp)); Text("复制", color = TextPrimary) } },
                     onClick = {
                         (context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)

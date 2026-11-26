@@ -59,6 +59,8 @@ object PortableSettings {
         put("hidden_ids", "s:${settings.hiddenIds.joinToString(",")}")
         repository.getAllOperatorsSync().forEach { operator ->
             val id = operator.id
+            val touchKey = com.rhodes.privatechat.shared.model.BodyTouchCodec.key(id)
+            settings.getString(touchKey, "").takeIf { it.isNotBlank() }?.let { put(touchKey, "s:$it") }
             put("operator_prompt_slot_${id}_private", "i:${settings.getInt("operator_prompt_slot_${id}_private", 1)}")
             put("operator_prompt_slot_${id}_group", "i:${settings.getInt("operator_prompt_slot_${id}_group", 1)}")
             (1..3).forEach { slot ->
@@ -75,6 +77,12 @@ object PortableSettings {
             put("diary_read_at_$id", "l:${settings.getDiaryReadAt(id)}")
         }
         repository.getAllSessionsSync().forEach { session ->
+            if (!session.id.startsWith("group_")) {
+                val touchKey = "body_touch_live_${session.id}"
+                settings.getString(touchKey, "").takeIf { it.isNotBlank() }?.let { put(touchKey, "s:$it") }
+                val thoughtKey = "inner_thought_${session.id}"
+                settings.getString(thoughtKey, "").takeIf { it.isNotBlank() }?.let { put(thoughtKey, "s:$it") }
+            }
             put("last_mode_${session.operatorId}", "s:${settings.getLastMode(session.operatorId)}")
             if (session.id.startsWith("group_")) put("gbg_${session.id}", "s:${settings.getString("gbg_${session.id}")}")
         }
@@ -103,22 +111,30 @@ object PortableSettings {
                 "l" -> encoded.substring(separator + 1).toLongOrNull()?.let { settings.putLong(key, it) }
             }
         }
+        if (values.keys.any { it.startsWith("body_touch_config_") }) {
+            com.rhodes.privatechat.ui.bodytouch.BodyTouchStore.revision.value += 1
+        }
     }
 
     suspend fun clearForRestore(repository: ChatRepository, settings: SettingsRepository) {
         settings.pendingPrivateRedPackets().orEmpty().forEach { settings.remove("private_packet_$it") }
         (stringKeys + booleanKeys + intKeys + "hidden_ids").forEach(settings::remove)
         repository.getAllOperatorsSync().forEach { operator ->
-            val id = operator.id
-            listOf(
-                "operator_prompt_slot_${id}_private", "operator_prompt_slot_${id}_group", "msg_$id", "dyn_$id",
-                "msg_${id}_explicit", "voice_volume_$id", "chat_tts_$id", "bg_$id", "diary_read_at_$id", "last_mode_$id",
-            ).forEach(settings::remove)
-            (1..3).forEach { slot ->
-                settings.remove("operator_prompt_slot_${id}_private_$slot")
-                settings.remove("operator_prompt_slot_${id}_group_$slot")
-            }
+            clearOperatorSettingsForRestore(settings, operator.id)
         }
         repository.getAllSessionsSync().filter { it.id.startsWith("group_") }.forEach { settings.remove("gbg_${it.id}") }
+    }
+
+    internal fun clearOperatorSettingsForRestore(settings: SettingsRepository, id: String) {
+        // Older backups omit body-touch data. Keep it until an explicitly supplied
+        // config replaces it in apply(); an explicit empty config still clears it.
+        listOf(
+            "operator_prompt_slot_${id}_private", "operator_prompt_slot_${id}_group", "msg_$id", "dyn_$id",
+            "msg_${id}_explicit", "voice_volume_$id", "chat_tts_$id", "bg_$id", "diary_read_at_$id", "last_mode_$id",
+        ).forEach(settings::remove)
+        (1..3).forEach { slot ->
+            settings.remove("operator_prompt_slot_${id}_private_$slot")
+            settings.remove("operator_prompt_slot_${id}_group_$slot")
+        }
     }
 }

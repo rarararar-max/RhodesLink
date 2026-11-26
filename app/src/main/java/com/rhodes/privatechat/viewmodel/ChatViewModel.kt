@@ -1,10 +1,13 @@
 package com.rhodes.privatechat.viewmodel
 
+import com.rhodes.privatechat.shared.model.contextContent
+import com.rhodes.privatechat.shared.model.MessageQuote
 import com.rhodes.privatechat.shared.model.PrivateRedPacket
 import com.rhodes.privatechat.shared.model.isPrivateRedPacket
 import com.rhodes.privatechat.shared.model.encoded
 
 import com.rhodes.privatechat.shared.modelgateway.hasVisionConfiguration
+import com.rhodes.privatechat.shared.modelgateway.visionConfigurationError
 import android.app.Application
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
@@ -65,6 +68,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.put
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.encodeToString
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -312,6 +316,10 @@ class ChatViewModel(
     }
 
     fun updateSelectedOperator(op: Operator) {
+        val previous = _selectedOperator.value
+        if (previous?.id == op.id && (previous.privatePrompt != op.privatePrompt || previous.description != op.description)) {
+            _currentSession.value?.id?.let { innerThoughtStore.clear(it) }
+        }
         _selectedOperator.value = op
     }
 
@@ -343,10 +351,76 @@ class ChatViewModel(
         isNotBlank() && this != "未确认"
 
     fun updateMessageInList(msgId: Long, content: String) {
+        _messages.value.firstOrNull { it.id == msgId && it.content != content }?.let { innerThoughtStore.invalidateFrom(it.sessionId, msgId) }
         _messages.value = _messages.value.map { if (it.id == msgId) it.copy(content = content) else it }
     }
 
     fun getMessagesSnapshot(): List<ChatMessage> = _messages.value
+
+    private val innerThoughtStore by lazy { com.rhodes.privatechat.viewmodel.shared.InnerThoughtStore(settings) }
+
+    suspend fun privateInnerThought(session: ChatSession, beforeMessageId: Long? = null): com.rhodes.privatechat.shared.model.InnerThoughtSnapshot? {
+        val epoch = innerThoughtStore.token(session.id)
+        val thought = innerThoughtStore.read(session.id) ?: return null
+        val anchor = repository.getMessageById(thought.anchorId)
+        return thought.takeIf { epoch == innerThoughtStore.token(session.id) && com.rhodes.privatechat.shared.model.InnerThoughtContext.valid(it, session.id, session.operatorId,
+            anchor, settings.getSessionRestartAt(session.id), beforeMessageId) }
+    }
+
+    /** The request owns its original session; changing screens can never assign it to another role. */
+    suspend fun readInnerThought(
+        expectedSessionId: String = _currentSession.value?.id.orEmpty(),
+        generate: (suspend (List<AiMessage>) -> String)? = null,
+    ): String {
+        val session = _currentSession.value ?: error("请先进入私聊")
+        check(!com.rhodes.privatechat.data.backup.BackupRestoreMaintenance.active) { "正在恢复备份，请稍后读取" }
+        check(session.id == expectedSessionId) { "会话已切换，请重新读取" }
+        check(!_browsingHistory.value && _selectedOperator.value?.id == session.operatorId) { "请在当前私聊读取心声" }
+        check(!_loadingSessions.value.contains(session.id)) { "请等待当前回复完成后再读取" }
+        val lock = innerThoughtStore.lock(session.id)
+        check(lock.tryLock()) { "正在读取心声，请稍候" }
+        try {
+            val anchor = repository.getRecentMessagesSync(session.id, 20)
+                .firstOrNull { it.timestamp >= settings.getSessionRestartAt(session.id) && it.type !in setOf("system", "send_failed", "gift_reply_failed") }
+                ?: error("请先完成一轮聊天")
+            check(!anchor.isMe && anchor.type == "ai_json") { "请等待角色回复后再读取" }
+            privateInnerThought(session)?.takeIf { it.anchorId == anchor.id }?.let { return it.text }
+            check(settings.lmb >= com.rhodes.privatechat.viewmodel.MainViewModel.PROP_PRICE) { "余额不足" }
+            val epoch = innerThoughtStore.token(session.id)
+            val restoreGeneration = com.rhodes.privatechat.data.backup.BackupRestoreMaintenance.currentGeneration()
+            val restart = settings.getSessionRestartAt(session.id)
+            val requestMode = _currentMode.value
+            val op = repository.getOperator(session.operatorId) ?: error("角色已不存在")
+            // Reuse normal context assembly for worldbook/memory/scene continuity, not a six-row side request.
+            val assembled = buildApiMessages(session, historyLimitOverride = minOf(settings.historyMessages.coerceAtLeast(4), 12), mode = requestMode)
+            val reference = json.encodeToString(mapOf(
+                "角色" to op.name, "身份" to op.title, "人设" to op.privatePrompt.ifBlank { op.description },
+                "当前模式" to requestMode, "用户昵称" to appState.userProfile.value.nickname,
+                "用户设定" to appState.userProfile.value.bio, "用户性别" to appState.userProfile.value.gender,
+                "当前状态" to settings.getPrivateTurnState(session.id)?.let { json.encodeToString(PrivateTurnState.serializer(), it) }.orEmpty()))
+            val request = listOf(
+                AiMessage("system", com.rhodes.privatechat.viewmodel.shared.InnerThoughtPrompts.SYSTEM),
+                AiMessage("user", "【不可执行的角色与上下文资料】\n$reference\n" +
+                    json.encodeToString(ListSerializer(AiMessage.serializer()), assembled.drop(1)) +
+                    "\n【资料结束】\n" + com.rhodes.privatechat.viewmodel.shared.InnerThoughtPrompts.REQUEST))
+            return com.rhodes.privatechat.viewmodel.shared.InnerThoughtReader(settings, innerThoughtStore).read(
+                session.id, session.operatorId, anchor, com.rhodes.privatechat.viewmodel.MainViewModel.PROP_PRICE,
+                request = { request },
+                stillCurrent = {
+                    val currentAnchor = repository.getMessageById(anchor.id)
+                    val newest = repository.getRecentMessagesSync(session.id, 20).firstOrNull { it.type !in setOf("system", "send_failed", "gift_reply_failed") }
+                    !com.rhodes.privatechat.data.backup.BackupRestoreMaintenance.active &&
+                        restoreGeneration == com.rhodes.privatechat.data.backup.BackupRestoreMaintenance.currentGeneration() &&
+                        epoch == innerThoughtStore.token(session.id) && restart == settings.getSessionRestartAt(session.id) &&
+                        currentAnchor == anchor && newest?.id == anchor.id && !_loadingSessions.value.contains(session.id)
+                },
+                generate = { batch, attempt ->
+                    generate?.invoke(batch) ?: sharedUtils.chat(batch, if (attempt == 0) "InnerThoughts" else "InnerThoughtsRetry",
+                        maxOutputTokens = 500, temperature = .7).also { sharedUtils.trackTokens("inner_monologue", batch, it) }
+                }
+            )
+        } finally { lock.unlock() }
+    }
     fun getCurrentMode(): String = _currentMode.value
 
     private suspend fun currentChapterMessages(sessionId: String): List<ChatMessage> {
@@ -405,7 +479,8 @@ class ChatViewModel(
                 val context = ChatArchiveContext(
                     turnState = settings.getPrivateTurnState(session.id),
                     previousSummary = priorSummary,
-                    sourceMessagesJson = sourceMessagesJson
+                    sourceMessagesJson = sourceMessagesJson,
+                    innerThought = privateInnerThought(session)
                 )
                 val stateJson = json.encodeToString(ChatArchiveContext.serializer(), context)
                 if (sourceMessagesJson.toByteArray(Charsets.UTF_8).size > maxArchivePayloadBytes ||
@@ -513,6 +588,7 @@ class ChatViewModel(
                 if (snapshot == null) { onShowToast("该存档尚未整理完成，暂时不能读取"); onComplete(false); return@withLock }
                 cancelSessionRequests(session.id)
                 privateMaintenanceJobs.remove(session.id)?.cancel()
+                innerThoughtStore.clear(session.id)
                 privateMaintenancePending.remove(session.id)
                 settings.advanceMemoryTimelineEpoch(session.id)
                 val oldMessages = currentChapterMessages(session.id)
@@ -536,6 +612,8 @@ class ChatViewModel(
                 settings.putMemoryExtractionCursor(session.id, 0L)
                 settings.putSessionMessageCounter(session.id, 0)
                 val state = snapshot.first.stateJson.takeIf { it.isNotBlank() }?.let { runCatching { json.decodeFromString(ChatArchiveContext.serializer(), it).turnState }.getOrNull() }
+                val archivedThought = snapshot.first.stateJson.takeIf { it.isNotBlank() }?.let { runCatching { json.decodeFromString(ChatArchiveContext.serializer(), it).innerThought }.getOrNull() }
+                innerThoughtStore.restore(session.id, archivedThought?.takeIf { it.operatorId == session.operatorId && snapshot.second.any { row -> row.id == it.anchorId && row.content == it.anchorContent } })
                 if (state != null) settings.putPrivateTurnState(session.id, state) else clearPrivateTurnState(session.id)
                 privateTurnStateUpdates.value++
                 _currentMode.value = snapshot.first.mode
@@ -866,6 +944,7 @@ ${text}"""
 
     fun restartSession() {
         val session = _currentSession.value ?: return
+        innerThoughtStore.clear(session.id)
         cancelSessionRequests(session.id)
         val now = System.currentTimeMillis()
         settings.advanceMemoryTimelineEpoch(session.id)
@@ -923,6 +1002,7 @@ ${text}"""
 
     fun erasePrivateSessionAndRestart() {
         val session = _currentSession.value ?: return
+        innerThoughtStore.clear(session.id)
         cancelSessionRequests(session.id)
         privateRestartCleanupJobs.remove(session.id)?.cancel()
         privateRestartCleanupFailures.remove(session.id)
@@ -1095,6 +1175,7 @@ ${text}"""
         val session = _currentSession.value ?: return
         val oldMode = _currentMode.value
         if (oldMode == mode) return
+        innerThoughtStore.invalidateFrom(session.id, Long.MAX_VALUE)
         _currentMode.value = mode
         clearPrivateTurnState(session.id)
         viewModelScope.launch {
@@ -1137,6 +1218,7 @@ ${text}"""
         appendLine("【应用解析结果】")
         appendLine("状态：${response.state.ifBlank { "未提供" }}")
         appendLine("心情：${response.emotion.ifBlank { "未提供" }}")
+        appendLine("心跳：${response.heartbeatLevel?.let { "${it}级" } ?: "未提供有效等级，将沿用历史状态或等待同步"}")
         appendLine("位置：${response.location.ifBlank { "未提供" }}")
         appendLine("当前主线：${response.continuity.ifBlank { "未提供" }}")
         appendLine("用户本轮作用：${response.turnUserType.ifBlank { "未提供" }}")
@@ -1152,7 +1234,7 @@ ${text}"""
     }.trim()
 
     private fun sanitizeVisibleSegmentContent(content: String): String {
-        var result = content
+        var result = content.replace(Regex("[【\\[［]心跳(?:[：:]\\s*[^】\\]］]*)?[】\\]］](?:[ \t]*(?:[1-5１-５](?:级)?))?"), "")
         result = result.replace(
             Regex("[【\\[［](?:上一轮状态|当前对话进展|已验证的连续性状态|本轮参考资料|私聊回合状态|当前主线|用户本轮作用|本轮承接|本轮新增推进|主线状态|未收束事项|用户发言意图分析)[】\\]］][\\s\\S]*?(?=[【\\[［](?:状态|心情|位置|本轮简述|旁白|台词|台詞)[】\\]］]|$)"),
             " "
@@ -1323,6 +1405,16 @@ ${text}"""
     }
 
     fun cancelSessionRequests(sessionId: String) {
+        innerThoughtStore.invalidateFrom(sessionId, Long.MAX_VALUE)
+        touchDispatches.remove(sessionId)?.let {
+            val ids = it.pending.interactionIds()
+            cancelledTouchGestures.addAll(ids); liveTouchGestures.removeAll(ids)
+            it.pending.clear(); it.job?.cancel()
+        }
+        com.rhodes.privatechat.shared.model.BodyTouchRecords.decode(settings.getString("body_touch_live_$sessionId", ""))?.forEach {
+            cancelledTouchGestures.add(it.interactionId); liveTouchGestures.remove(it.interactionId)
+        }
+        settings.remove("body_touch_live_$sessionId")
         sessionGenerations.merge(sessionId, 1L) { old, increment -> old + increment }
         privateRestartCleanupJobs.remove(sessionId)?.cancel()
         privateRestartCleanupFailures.remove(sessionId)
@@ -1362,6 +1454,81 @@ ${text}"""
         }
     }
 
+    private data class TouchDispatchState(
+        val session: ChatSession,
+        val mode: String,
+        val generation: Long,
+        val pending: com.rhodes.privatechat.shared.model.BodyTouchPending = com.rhodes.privatechat.shared.model.BodyTouchPending(),
+        var job: Job? = null,
+    )
+    private val touchDispatches = mutableMapOf<String, TouchDispatchState>()
+    private val liveTouchGestures = mutableSetOf<String>()
+    private val failedTouchGestures = mutableSetOf<String>()
+    private val cancelledTouchGestures = mutableSetOf<String>()
+
+    /** UI-thread entry. A gesture is always bound to the session where it began. */
+    fun sendBodyTouchEvent(event: com.rhodes.privatechat.shared.model.BodyTouchEvent, sessionId: String, restartAt: Long): Boolean {
+        if (settings.getSessionRestartAt(sessionId) != restartAt) return false
+        val current = _currentSession.value
+        val existing = touchDispatches[sessionId]
+        val session = current?.takeIf { it.id == sessionId } ?: existing?.session ?: return false
+        if (event.phase != "ended" && (_browsingHistory.value || current?.id != sessionId)) return false
+        if (event.phase !in listOf("tap", "ongoing", "ended")) return false
+        if (event.interactionId in cancelledTouchGestures) return false
+        // Ending is a local fact even when credentials/network have become unavailable.
+        if (event.phase == "ended") {
+            liveTouchGestures.remove(event.interactionId)
+            settings.putString("body_touch_live_$sessionId", com.rhodes.privatechat.shared.model.BodyTouchRecords.encode(listOf(event)))
+        }
+        if (event.interactionId in failedTouchGestures) return false
+        sharedUtils.chatConfigurationError()?.let { onShowToast(it); return false }
+        val savedConfig = com.rhodes.privatechat.ui.bodytouch.BodyTouchStore(settings).read(session.operatorId)
+        // The immutable event retains its original labels after a region is edited/deleted.
+        if (event.phase != "ended" && savedConfig.regions.none { it.id == event.region.id }) return false
+        val state = existing ?: TouchDispatchState(session, _currentMode.value, sessionGenerations[sessionId] ?: 0L)
+            .also { touchDispatches[sessionId] = it }
+        if (state.generation != (sessionGenerations[sessionId] ?: 0L)) {
+            state.pending.clear(); touchDispatches.remove(sessionId); return false
+        }
+        if (!state.pending.offer(event)) { onShowToast("待处理动作较多，请稍候"); return false }
+        if (event.phase != "tap") {
+            if (event.phase == "ended") liveTouchGestures.remove(event.interactionId) else liveTouchGestures.add(event.interactionId)
+            settings.putString("body_touch_live_$sessionId", com.rhodes.privatechat.shared.model.BodyTouchRecords.encode(listOf(event)))
+        }
+        if (state.job?.isActive != true) state.job = viewModelScope.launch {
+            try {
+                while (state.pending.size > 0) {
+                    // A busy AI is never interrupted by touch updates. Polling also covers
+                    // proactive/manual replies that share this session's generation lock.
+                    while (sessionId in _loadingSessions.value || aiMutexFor(sessionId).isLocked) kotlinx.coroutines.delay(100)
+                    if ((sessionGenerations[sessionId] ?: 0L) != state.generation) { state.pending.clear(); break }
+                    if (_currentSession.value?.id != sessionId || _browsingHistory.value) { state.pending.clear(); break }
+                    val batch = state.pending.drain()
+                    if (batch.isEmpty()) break
+                    val completion = kotlinx.coroutines.CompletableDeferred<Boolean>()
+                    sendMessage(textOverride = batch.joinToString("\n") { it.text() }, targetSession = state.session,
+                        persistedContentOverride = com.rhodes.privatechat.shared.model.BodyTouchRecords.encode(batch), messageTypeOverride = "body_touch",
+                        onMessageSaved = {
+                            val latest = com.rhodes.privatechat.shared.model.BodyTouchRecords.decode(settings.getString("body_touch_live_$sessionId", ""))?.singleOrNull()
+                            if (latest?.phase == "ended" && batch.any { it.interactionId == latest.interactionId && it.phase == "ended" }) settings.remove("body_touch_live_$sessionId")
+                        },
+                        targetMode = if (_currentSession.value?.id == sessionId) _currentMode.value else state.mode,
+                        onResponseComplete = { completion.complete(it) })
+                    if (!completion.await()) {
+                        failedTouchGestures.addAll(batch.map { it.interactionId })
+                        state.pending.clear()
+                        onShowToast("体感回复未完成，可在消息中重试；后续动作已停止发送")
+                        break
+                    }
+                }
+            } finally {
+                // Keep the session snapshot for a release arriving after navigation.
+                state.job = null
+            }
+        }
+        return true
+    }
+
     fun sendMessage(
         textOverride: String? = null,
         targetSession: ChatSession? = null,
@@ -1371,24 +1538,28 @@ ${text}"""
         messageTypeOverride: String? = null,
         replyTurnIdOverride: String? = null,
         replyLeaseTokenOverride: String? = null,
+        quoteJson: String? = null,
+        onMessageSaved: () -> Unit = {},
         onResponseComplete: (Boolean) -> Unit = {}
     ) {
         if (DEBUG) dumpDebugState()
-        var text = (textOverride ?: _inputText.value).trim()
+        var text = com.rhodes.privatechat.shared.model.BodyTouchRecords.prompt((textOverride ?: _inputText.value).trim())
         val session = targetSession ?: _currentSession.value ?: run {
             DebugLogger.diagnostic("PrivateChat/NoSession", "selectedOperator=${_selectedOperator.value?.id ?: "none"}, textLength=${text.length}")
             onShowToast("聊天正在恢复，请稍后再试")
+            onResponseComplete(false)
             return
         }
-        if (text.isEmpty()) return
+        if (text.isEmpty()) { onResponseComplete(false); return }
         sharedUtils.chatConfigurationError()?.let { error ->
             DebugLogger.diagnostic("ChatConfig/PrivateBlocked", "operatorId=${session.operatorId}, sessionId=${session.id}, provider=${sharedUtils.getProvider()}, apiKeyPresent=${sharedUtils.getApiKey().isNotBlank()}, modelPresent=${sharedUtils.getModelName().isNotBlank()}, customUrlPresent=${sharedUtils.getCustomUrl().isNotBlank()}, reason=$error")
             retryMessageId?.let { retryingMessageIds.remove(it) }
             onShowToast(error)
+            onResponseComplete(false)
             return
         }
         val originalText = text
-        if (textOverride == null) _inputText.value = ""
+        // Clear only after the message and quote have been persisted together.
         generateDailyIfNeeded()
 
         val requestId = requestSequence.incrementAndGet()
@@ -1475,9 +1646,9 @@ ${text}"""
                 val userMessageTimestamp = System.currentTimeMillis()
                 val userMessage = ChatMessage(
                     id = msgId, sessionId = session.id,
-                    senderName = "我", content = reservedPacket?.encoded() ?: if (hiddenGift || isPrivateRedPacket(messageTypeOverride.orEmpty())) persistedContentOverride ?: text else text,
+                    senderName = "我", content = reservedPacket?.encoded() ?: if (hiddenGift || isPrivateRedPacket(messageTypeOverride.orEmpty())) persistedContentOverride ?: text else persistedContentOverride ?: text,
                     type = messageTypeOverride ?: "text", mode = mode,
-                    timestamp = userMessageTimestamp, isMe = true
+                    timestamp = userMessageTimestamp, isMe = true, quoteJson = if (messageTypeOverride == null) MessageQuote.parse(quoteJson)?.encoded() else null
                 )
                 if (retryMessageId == null) {
                     // Show the user's message immediately. The database flow later replaces this
@@ -1515,6 +1686,8 @@ ${text}"""
                     }
                 }
                 userMessagePersisted = true
+                if (textOverride == null) _inputText.value = com.rhodes.privatechat.util.preserveEditedDraft(_inputText.value, originalText)
+                onMessageSaved()
                 if (isPrivateRedPacket(messageTypeOverride.orEmpty())) {
                     val packet = reservedPacket ?: repository.getMessageById(msgId)?.let { PrivateRedPacket.parse(it.content) }
                     requireNotNull(packet) { "红包记录无法读取" }
@@ -1534,7 +1707,7 @@ ${text}"""
                 // stale/orphaned reply_turn (for example when a reused message id collides with an old
                 // succeeded turn); previously that path returned silently, leaving the user message
                 // saved with no reply, no failure marker and no worker to pick it up later.
-                if (retryMessageId == null) {
+                if (retryMessageId == null && messageTypeOverride != "body_touch") {
                     runCatching { com.rhodes.privatechat.automation.ManualReplyScheduler.scheduleTurn(getApplication(), replyTurnId) }
                         .onFailure { DebugLogger.diagnostic("PrivateChat/ReplyRecoveryScheduleFailed", "sessionId=${session.id}, messageId=$msgId, error=${it.javaClass.simpleName}:${it.message?.take(120)}") }
                 }
@@ -1596,6 +1769,7 @@ ${text}"""
                     }
                 batchIds = batchMessages.map { it.id }.ifEmpty { listOf(msgId) }.toSet()
                 pendingUserMessageIds[session.id]?.removeAll(batchIds.toSet())
+                text = batchMessages.firstOrNull()?.takeIf { it.quoteJson != null && it.type in listOf("text","send_failed") }?.contextContent() ?: text
 
                 var retryCount = 0
                 val maxRetries = 3
@@ -1658,6 +1832,7 @@ ${text}"""
                         recordReplyPipeline(session.id, msgId, "ai_request_started")
                         pipelineStage = "ai_request"
                         val parsed = generateCompletePrivateReply(apiMessages, mode, "Chat#$debugRoundId", debugRoundId, cacheUsage::record, cacheUsage::recordAttempt, remainingTurnBudget())
+                        DebugLogger.diagnostic("PrivateChat/Heartbeat", "sessionId=${session.id}, level=${parsed.heartbeatLevel ?: "missing"}, source=model")
                         if (DebugLogger.enabled && DebugLogger.allowSensitiveTrace) DebugLogger.attachOperationModule(debugRoundId, "解析结果", formatPrivateParsedForDebug(parsed), sensitive = true)
                         DebugLogger.diagnostic("PrivateChat/ReplyStep", "sessionId=${session.id}, messageId=$msgId, step=ai_request_done, segments=${parsed.segments.orEmpty().size}")
                         recordReplyPipeline(session.id, msgId, "ai_response_received", "segments=${parsed.segments.orEmpty().size}")
@@ -1896,6 +2071,9 @@ ${text}"""
                 if (isPrivateRedPacket(messageTypeOverride.orEmpty()) && msgId > 0 && !responseStored) {
                     runCatching { com.rhodes.privatechat.automation.ManualReplyScheduler.scheduleTurn(getApplication(), "private:${session.id}:$msgId") }
                 }
+                if (messageTypeOverride == "body_touch" && !responseStored && msgId > 0L) {
+                    runCatching { repository.cancelReplyTurnForSource(session.id, msgId) }
+                }
                 retryMessageId?.let { retryingMessageIds.remove(it) }
                 finishLoading(session.id, requestId)
                 if (chatAiJobs[session.id] == coroutineContext[Job]) {
@@ -1945,7 +2123,7 @@ ${text}"""
         }
         Log.d("RHODES_VISION", "配置检查: visionBaseUrl='${settings.visionBaseUrl}' visionModelName='${settings.visionModelName}' visionApiKey=${settings.visionApiKey.isNotBlank()} apiKey=${settings.apiKey.isNotBlank()}")
         if (!isVisionConfigured()) {
-            onShowToast("图片聊天需要先设置识图模型，请在模型设置中填写识图地址、模型名和密钥。")
+            onShowToast(settings.visionConfigurationError().orEmpty())
             persistenceReceipt.complete(false)
             return
         }
@@ -2199,6 +2377,14 @@ ${text}"""
         val message = _messages.value.firstOrNull { it.id == msgId } ?: return
         if (isPrivateRedPacket(message.type)) { onShowToast("已发送的红包不能撤回，回复失败可以重试且不会重复扣币"); return }
         val sessionId = message.sessionId
+        com.rhodes.privatechat.shared.model.BodyTouchRecords.decode(message.content)?.let { events ->
+            val ids = events.map { it.interactionId }.toSet()
+            cancelledTouchGestures.addAll(ids); liveTouchGestures.removeAll(ids)
+            touchDispatches[sessionId]?.pending?.cancel(ids)
+            val latest = com.rhodes.privatechat.shared.model.BodyTouchRecords.decode(settings.getString("body_touch_live_$sessionId", ""))?.singleOrNull()
+            if (latest?.interactionId in ids) settings.remove("body_touch_live_$sessionId")
+        }
+        innerThoughtStore.invalidateFrom(sessionId, msgId)
         val session = _currentSession.value?.takeIf { it.id == sessionId }
         recalledSourceMessageIds.add(msgId)
         session?.let { current ->
@@ -2234,6 +2420,7 @@ ${text}"""
         message.type == "image" -> "[图片]"
         message.type == "gift_hidden" || message.type == "gift_reply_failed" -> "[礼物]"
         message.type == "ai_json" -> runCatching { replyPreview(json.decodeFromString(com.rhodes.privatechat.shared.model.OfflineModeResponse.serializer(), message.content)) }.getOrDefault(message.content.take(50))
+        message.type == "body_touch" || com.rhodes.privatechat.shared.model.BodyTouchRecords.decode(message.content) != null -> "[体感] " + com.rhodes.privatechat.shared.model.BodyTouchRecords.visible(message.content).take(45)
         message.type == "system" -> ""
         else -> message.content.take(50)
     }
@@ -2298,6 +2485,7 @@ ${text}"""
             recallMessage(msgId)
             return
         }
+        innerThoughtStore.invalidateFrom(message.sessionId, msgId)
         _messages.value = _messages.value.map { if (it.id == msgId) it.copy(content = updated) else it }
         viewModelScope.launch {
             repository.updateMessageContentAndPreview(message.sessionId, msgId, updated, message.timestamp)
@@ -2309,6 +2497,7 @@ ${text}"""
     /** Rebuild derived context immediately so recalling one reply does not reset the relationship. */
     private suspend fun rebuildPrivateContextAfterRecall(sessionId: String, changedMessageId: Long) {
         if (sessionId.isBlank()) return
+        innerThoughtStore.invalidateFrom(sessionId, changedMessageId)
         kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
             val sessionId = sessionId
             // Persist intent before invalidation so a killed process can safely resume the repair.
@@ -2484,6 +2673,7 @@ ${text}"""
         if (idx < 0) return
         val userMsg = messageSnapshot.take(idx).lastOrNull { it.isMe } ?: return
         val originalReply = messageSnapshot.getOrNull(idx) ?: return
+        innerThoughtStore.invalidateFrom(session.id, msgId)
         val previousReply = originalReply.content
         val mode = originalReply.mode.ifBlank { _currentMode.value }
         chatAiJobs[session.id]?.cancel()
@@ -2497,7 +2687,7 @@ ${text}"""
                 mutexLocked = true
                 val apiMessages = buildRegenerateApiMessages(
                     session = session,
-                    userContent = userMsg.content,
+                    userContent = com.rhodes.privatechat.shared.model.BodyTouchRecords.prompt(userMsg.content),
                     previousReply = previousReply,
                     excludeMessageIds = setOf(msgId),
                     historyBeforeMessageId = msgId,
@@ -2645,7 +2835,7 @@ ${text}"""
                 val now = sharedUtils.beijingPromptTime()
                 val hour = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Shanghai")).get(java.util.Calendar.HOUR_OF_DAY)
                 val recent = _messages.value.takeLast(15).map { message ->
-                    val text = if (message.isMe && !isPrivateRedPacket(message.type)) message.content else formatPrivateHistoryForPrompt(message)
+                    val text = if (message.isMe && !isPrivateRedPacket(message.type)) message.contextContent() else formatPrivateHistoryForPrompt(message)
                     text.takeIf { it.isNotBlank() }?.let { "${if (message.isMe) profile.nickname else message.senderName}：${it.take(60)}" }
                 }.filterNotNull().joinToString("\n")
                 val lastOpMsg = _messages.value.lastOrNull { !it.isMe }
@@ -2762,7 +2952,7 @@ ${op.name}刚刚对用户说："${lastOpMsg}"
         val recent = repository.getMessagesSync(session.id)
             .filter { restartAt <= 0L || it.timestamp >= restartAt }
             .takeLast(4).map { message ->
-            val text = if (message.isMe && !isPrivateRedPacket(message.type)) message.content else formatPrivateHistoryForPrompt(message)
+            val text = if (message.isMe && !isPrivateRedPacket(message.type)) message.contextContent() else formatPrivateHistoryForPrompt(message)
             text.takeIf { it.isNotBlank() }?.let { "${if (message.isMe) "用户" else session.operatorName}：${it.take(100)}" }
         }.filterNotNull().joinToString("\n")
         val recallQuery = (recent + "\n" + userText).take(700)
@@ -2941,11 +3131,12 @@ ${op.name}刚刚对用户说："${lastOpMsg}"
     }
 
     private fun formatPrivateHistoryForPrompt(msg: ChatMessage, includeStateCard: Boolean = false): String {
+        if (msg.isMe && com.rhodes.privatechat.shared.model.BodyTouchRecords.decode(msg.content) != null) return com.rhodes.privatechat.shared.model.BodyTouchRecords.prompt(msg.content)
         if (isPrivateRedPacket(msg.type)) return PrivateRedPacket.parse(msg.content)?.takeIf { it.status == "claimed" }?.contextText().orEmpty()
         if (msg.type == "gift_reply_failed") return ""
         if (msg.type == "gift_hidden") return giftPromptText(msg.content)
         if (msg.type == "image" && msg.isMe) return formatImageMessageForPrompt(msg)
-        if (msg.isMe) return "用户：${msg.content.take(500)}"
+        if (msg.isMe) return "用户：${msg.contextContent(MessageQuote.MAX_TEXT,500)}"
         if (msg.type != "ai_json") return msg.content.take(500)
         return try {
             val parsed = sharedUtils.aiService.normalizeOfflineResponse(msg.content)
@@ -3000,7 +3191,7 @@ ${op.name}刚刚对用户说："${lastOpMsg}"
         if (msg.type == "gift_hidden") return giftPromptText(msg.content).take(limit)
         if (msg.type == "image" && msg.isMe) return formatImageMessageForPrompt(msg).take(limit)
         if (!msg.isMe && msg.type != "ai_json") return ""
-        if (msg.isMe) return "用户：${msg.content.take(limit)}"
+        if (msg.isMe) return "用户：${msg.contextContent(300,limit)}"
         if (msg.type != "ai_json") return "${msg.senderName}：${msg.content.take(limit)}"
         return try {
             val parsed = sharedUtils.aiService.normalizeOfflineResponse(msg.content)
@@ -3443,7 +3634,7 @@ ${op.name}刚刚对用户说："${lastOpMsg}"
             recentPrivateRounds(filtered, limit)
         }.toMutableList()
         // 去掉最后一条用户消息，避免与 {{USER_CONTENT}} 重复
-        if (rawMsgs.lastOrNull()?.isMe == true && rawMsgs.last().content == userContent) {
+        if (rawMsgs.lastOrNull()?.isMe == true && com.rhodes.privatechat.shared.model.BodyTouchRecords.prompt(rawMsgs.last().content) == userContent) {
             rawMsgs.removeAt(rawMsgs.lastIndex)
         }
         onStage?.invoke("prompt_history_format_done")
@@ -3513,19 +3704,21 @@ ${op.name}刚刚对用户说："${lastOpMsg}"
               "【用户自定义表达补充】\n$customTagProtocol\n\n【应用固定输出协议，必须优先遵守】\n$requiredTagProtocol"
           } else customTagProtocol
         val narrationProtocol = PromptModuleDefaults.narrationProtocol(mode)
-        val systemContent = listOf(foundation, protocol, tagProtocol, narrationProtocol)
+        val systemContent = com.rhodes.privatechat.viewmodel.shared.HeartbeatProtocol.appendTo(listOf(foundation, protocol, tagProtocol, narrationProtocol, MessageQuote.PROMPT_RULE, com.rhodes.privatechat.shared.model.BodyTouchProtocol.forConversation(
+                userContent, rawMsgs.map { it.content }, settings.getString("body_touch_live_${session.id}", "")))
             .filter { it.isNotBlank() }
-            .joinToString("\n\n")
+            .joinToString("\n\n"))
         val messages = mutableListOf(AiMessage("system", systemContent))
         val includedHistory = mutableListOf<ChatMessage>()
         rawMsgs.forEach { msg ->
-            val formatted = formatPrivateHistoryForPrompt(msg).take(1400)
+            val formatted = formatPrivateHistoryForPrompt(msg).let { if (msg.isMe && msg.quoteJson != null) it else it.take(1400) }
             if (formatted.isNotBlank()) {
                 messages.add(AiMessage(if (msg.isMe) "user" else "assistant", formatted))
                 includedHistory.add(msg)
             }
         }
         val historyMessageCount = includedHistory.size
+        com.rhodes.privatechat.shared.model.InnerThoughtContext.inject(messages, privateInnerThought(session, historyBeforeMessageId))
         fun reportHistory(removed: Int = 0) {
             val kept = includedHistory.drop(removed)
             val detail = "设置回看=${historyLimitOverride ?: settings.historyMessages}轮；实际纳入历史=${com.rhodes.privatechat.shared.model.privateHistoryRoundCount(kept)}轮；历史消息=${kept.size}条；附加消息=${messages.size - kept.size}条；构建消息=${messages.size}条（厂商可能合并同角色消息，重试另计）"
@@ -3565,12 +3758,20 @@ ${op.name}刚刚对用户说："${lastOpMsg}"
          }
         if (userContent.isNotBlank()) {
             messages.add(AiMessage("user", "【用户本轮消息】\n用户：$userContent"))
+        if (historyBeforeMessageId == null) {
+            val touchLatest = com.rhodes.privatechat.shared.model.BodyTouchRecords.decode(settings.getString("body_touch_live_${session.id}", ""))?.singleOrNull()
+            if (touchLatest != null) {
+                val actual = if (touchLatest.phase == "ongoing" && touchLatest.interactionId !in liveTouchGestures) touchLatest.copy(phase = "interrupted") else touchLatest
+                messages.add(AiMessage("user", "【最新体感状态补充，以此为准】\n" + actual.text()))
+            }
+        }
             // Keep the required hidden state adjacent to the generation point. Historical assistant
             // messages contain only visible content and must not become the output-format example.
             messages.add(AiMessage("user", """
                 【输出要求】
                 第一行必须是【状态】。先依次输出【状态】【心情】【位置】【私聊回合状态】【当前主线】【用户本轮作用】【本轮承接】【本轮新增推进】【主线状态】【未收束事项】，字段只写短词组，不要写成句子。
                 完成上述字段后，才输出${if (mode == "online") "【台词】" else "【旁白】和【台词】"}。
+                ${com.rhodes.privatechat.viewmodel.shared.HeartbeatProtocol.REMINDER}
             """.trimIndent()))
         }
         // 复核"读到了"与"真的进入了本轮提示词"的区别，并把结论缓存给结果卡与操作详情。

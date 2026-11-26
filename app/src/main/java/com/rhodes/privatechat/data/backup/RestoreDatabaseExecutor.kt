@@ -97,7 +97,7 @@ class RestoreDatabaseExecutor(private val repository: ChatRepository) {
                 chatSessionsQueries.insertSession(session.id, session.operatorId, session.operatorName, session.lastMessage, session.lastTime, session.mode, if (session.isPinned) 1 else 0, session.unreadCount.toLong(), session.members, session.rules, session.avatarUri, session.mutedMembers)
             }
             payload.content.messages.orEmpty().forEach { message ->
-                chatMessagesQueries.insertAllMessages(message.id, message.sessionId, message.senderId, message.senderName, message.content, message.type, message.mode, message.emotion, message.activity, message.location, message.narration, message.segmentGroup, message.intimacyChange.toLong(), message.timestamp, if (message.isMe) 1 else 0)
+                chatMessagesQueries.insertAllMessages(message.id, message.sessionId, message.senderId, message.senderName, message.content, message.type, message.mode, message.emotion, message.activity, message.location, message.narration, message.segmentGroup, message.intimacyChange.toLong(), message.timestamp, if (message.isMe) 1 else 0, message.quoteJson)
             }
             payload.displayEvents.forEach { event ->
                 chatDisplayEventsQueries.insertDisplayEventIfAbsent(event.messageId, event.segmentIndex.toLong(), event.sessionId, event.revealOrder)

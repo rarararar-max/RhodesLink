@@ -404,7 +404,7 @@ class ChatRepository(private val wrapper: DatabaseWrapper, settings: SettingsRep
             db.memorySourceQueueQueries.retainArchiveTimelineSources(sessionId, "$escapedSession:%")
             db.memoriesQueries.insertMemory(summary.sessionId, summary.operatorId, summary.type.name, summary.content, summary.keywords, summary.preferences, summary.taboos, summary.createdAt, summary.expiresAt)
             messagesToRestore.forEach { message ->
-                db.chatMessagesQueries.insertMessage(message.id, sessionId, message.senderId, message.senderName, message.content, message.type, message.mode, message.emotion, message.activity, message.location, message.narration, message.segmentGroup, message.intimacyChange.toLong(), message.timestamp, if (message.isMe) 1L else 0L)
+                db.chatMessagesQueries.insertMessage(message.id, sessionId, message.senderId, message.senderName, message.content, message.type, message.mode, message.emotion, message.activity, message.location, message.narration, message.segmentGroup, message.intimacyChange.toLong(), message.timestamp, if (message.isMe) 1L else 0L, message.quoteJson)
             }
             db.memoryLinksQueries.deleteOrphanedMemoryLinks()
         }
@@ -554,7 +554,7 @@ class ChatRepository(private val wrapper: DatabaseWrapper, settings: SettingsRep
             vectorIds.forEach { vectorId -> db.vectorMemoriesQueries.deleteVectorMemory(vectorId) }
             db.chatArchivesQueries.deleteArchivesBySession(sessionId)
             db.chatArchivesQueries.deleteHistorySegmentsBySession(sessionId)
-            db.chatMessagesQueries.insertMessage(systemMessageId, sessionId, "", "系统", "已清空与该角色的私聊关系记录和私密记忆，现在开始新的会话。", "system", mode, "", "", "", "", "", 0L, now, 0L)
+            db.chatMessagesQueries.insertMessage(systemMessageId, sessionId, "", "系统", "已清空与该角色的私聊关系记录和私密记忆，现在开始新的会话。", "system", mode, "", "", "", "", "", 0L, now, 0L, null)
         }
     }
 

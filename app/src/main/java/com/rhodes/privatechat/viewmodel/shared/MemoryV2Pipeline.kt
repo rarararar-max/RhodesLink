@@ -1,5 +1,7 @@
 package com.rhodes.privatechat.viewmodel.shared
 
+import com.rhodes.privatechat.shared.model.contextContent
+import com.rhodes.privatechat.shared.model.MessageQuote
 import com.rhodes.privatechat.shared.data.ChatRepository
 import com.rhodes.privatechat.shared.model.AiMessage
 import com.rhodes.privatechat.shared.model.ChatMessage
@@ -765,8 +767,8 @@ class MemoryV2Pipeline(
                 if (segment["recalled"]?.jsonPrimitive?.contentOrNull.equals("true", true)) null
                 else segment["content"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
             }.joinToString(" ")
-        }.getOrDefault("") else msg.content
-        return content.takeIf { it.isNotBlank() }?.let { "[$time] $speaker：${it.take(240)}" }.orEmpty()
+        }.getOrDefault("") else msg.contextContent(400, 500)
+        return content.takeIf { it.isNotBlank() }?.let { "[$time] $speaker：${if (msg.isMe && msg.quoteJson != null) it else it.take(240)}" }.orEmpty()
     }
 
     private suspend fun withSourceEvidence(items: List<MemoryItem>, sourceRefId: String): List<MemoryItem> {
@@ -795,7 +797,7 @@ class MemoryV2Pipeline(
         operatorName: String
     ): List<MemoryItem> {
         val messages = listOf(
-            AiMessage("system", MemoryV2PromptTemplates.getL1(sourceKind.name)),
+            AiMessage("system", MemoryV2PromptTemplates.getL1(sourceKind.name) + "\n" + MessageQuote.PROMPT_RULE),
             AiMessage("user", "【提取资料】\n系统提供的当前昵称：${userNicknameProvider()}\n干员：$operatorName\n内容：\n$text")
         )
         val raw = withTimeout(50_000) { requestMemoryModel(messages, "MemoryL1_${sourceKind.name}") }
@@ -804,7 +806,7 @@ class MemoryV2Pipeline(
 
     private suspend fun extractGroupL1(groupId: String, groupName: String, text: String, sourceRefId: String): List<MemoryItem> {
         val messages = listOf(
-            AiMessage("system", MemoryV2PromptTemplates.getL1("GROUP_CHAT")),
+            AiMessage("system", MemoryV2PromptTemplates.getL1("GROUP_CHAT") + "\n" + MessageQuote.PROMPT_RULE),
             AiMessage("user", "【提取资料】\n系统提供的当前昵称：${userNicknameProvider()}\n群聊：$groupName\n内容：\n$text")
         )
         val raw = withTimeout(50_000) { requestMemoryModel(messages, "MemoryL1_GROUP_CHAT") }
@@ -817,7 +819,7 @@ class MemoryV2Pipeline(
             sdf.timeZone = java.util.TimeZone.getTimeZone("Asia/Shanghai")
             sdf.format(java.util.Date(msg.timestamp))
         } else "unknown"
-        if (msg.isMe) return "[$time] 群聊「$groupName」中，用户：${msg.content.take(240)}"
+        if (msg.isMe) return "[$time] 群聊「$groupName」中，用户：${msg.contextContent()}"
         if (msg.type == "ai_json") {
             val items = runCatching {
                 val root = json.parseToJsonElement(msg.content)
@@ -841,7 +843,7 @@ class MemoryV2Pipeline(
             if (items.isNotEmpty()) return "[$time] 群聊「$groupName」中，${items.joinToString("\n").take(800)}"
         }
         if (msg.type == "ai_json") return ""
-        return "[$time] 群聊「$groupName」中，${msg.senderName.ifBlank { "成员" }}：${msg.content.take(240)}"
+        return "[$time] 群聊「$groupName」中，${msg.senderName.ifBlank { "成员" }}：${msg.contextContent()}"
     }
 
     private fun formatMoment(moment: Moment): String {

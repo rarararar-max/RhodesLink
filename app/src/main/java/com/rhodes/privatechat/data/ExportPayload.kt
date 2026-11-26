@@ -105,10 +105,10 @@ data class MessageExport(
     val senderName: String, val content: String, val type: String = "text",
     val mode: String = "online", val emotion: String = "", val activity: String = "",
     val location: String = "", val narration: String = "", val segmentGroup: String = "",
-    val intimacyChange: Int = 0, val timestamp: Long = 0, val isMe: Boolean
+    val intimacyChange: Int = 0, val timestamp: Long = 0, val isMe: Boolean, val quoteJson: String? = null
 ) {
-    fun toEntity() = ChatMessage(id, sessionId, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe)
+    fun toEntity() = ChatMessage(id, sessionId, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe, quoteJson)
     companion object {
-        fun fromEntity(m: ChatMessage) = MessageExport(m.id, m.sessionId, m.senderId, m.senderName, m.content, m.type, m.mode, m.emotion, m.activity, m.location, m.narration, m.segmentGroup, m.intimacyChange, m.timestamp, m.isMe)
+        fun fromEntity(m: ChatMessage) = MessageExport(m.id, m.sessionId, m.senderId, m.senderName, m.content, m.type, m.mode, m.emotion, m.activity, m.location, m.narration, m.segmentGroup, m.intimacyChange, m.timestamp, m.isMe, m.quoteJson)
     }
 }

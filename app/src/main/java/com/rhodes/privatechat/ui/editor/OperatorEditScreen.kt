@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -95,6 +96,7 @@ fun OperatorEditScreen(
     operator: OperatorEntity?,
     onBack: () -> Unit,
     onManageMemories: () -> Unit = {},
+    onEditBodyTouch: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -294,6 +296,14 @@ fun OperatorEditScreen(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("上传头像")
                     }
+                }
+                OutlinedButton(onClick = {
+                    if (isNew) android.widget.Toast.makeText(context, "请先保存干员，再编辑体感立绘", android.widget.Toast.LENGTH_SHORT).show()
+                    else onEditBodyTouch()
+                }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                    Icon(Icons.Default.Edit, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("编辑体感立绘")
                 }
             }
 

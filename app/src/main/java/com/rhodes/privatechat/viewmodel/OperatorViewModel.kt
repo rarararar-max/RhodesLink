@@ -174,6 +174,7 @@ class OperatorViewModel(
                         .filter { it.operatorId == operatorId && !it.operatorId.startsWith("group_") }
                         .forEach { onSessionDeleting(it.id) }
                     withTimeout(15_000L) { repository.deleteOperatorWithPrivateData(operatorId) }
+                    settings.remove(com.rhodes.privatechat.shared.model.BodyTouchCodec.key(operatorId))
                     settings.remove("dyn_$operatorId")
                     settings.remove("msg_$operatorId")
                     settings.putStringSet(

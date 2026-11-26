@@ -686,6 +686,16 @@ class SettingsRepository(private val settings: ObservableSettings) {
         return true
     }
 
+    /** A displayed thought and its one-time price must commit together, or neither changes. */
+    @Synchronized
+    fun commitInnerThoughtPurchase(sessionId: String, serialized: String, price: Int): Boolean {
+        require(price >= 0 && sessionId.isNotBlank() && serialized.isNotBlank())
+        val backend = settings as? AtomicSettingsBatch ?: return false
+        val balance = settings.getInt("lmb", 1000)
+        if (balance < price) return false
+        return backend.commitSupportState(mapOf("inner_thought_$sessionId" to serialized), mapOf("lmb" to balance - price))
+    }
+
     @Synchronized
     fun grantDailyLmb(date: String, amount: Int, dailyLimit: Int = 5000): Boolean {
         val safeAmount = amount.coerceAtLeast(0)

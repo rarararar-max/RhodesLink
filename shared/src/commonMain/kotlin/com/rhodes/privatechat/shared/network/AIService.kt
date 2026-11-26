@@ -147,6 +147,7 @@ class AIService(
             if (!nested.segments.isNullOrEmpty() || nested.dialogue.isNotBlank()) {
                 return nested.copy(
                     emotion = nested.emotion.ifBlank { response.emotion },
+                    heartbeatLevel = nested.heartbeatLevel ?: response.heartbeatLevel,
                     state = nested.state.ifBlank { response.state },
                     location = nested.location.ifBlank { response.location },
                     affection_mod = nested.affection_mod.takeIf { it != 0 } ?: response.affection_mod,
@@ -172,9 +173,10 @@ class AIService(
         // Models occasionally emit HTML line-break tags between segments; they are formatting
         // noise, not user-visible content.
         val normalizedRaw = raw.replace(Regex("(?i)</?br\\s*/?>"), "\n")
-        val tagPattern = Regex("""[【\[［]\s*(状态|情绪|心情|位置|本轮简述|用户发言意图分析|私聊回合状态|当前主线|用户本轮作用|本轮承接|本轮新增推进|主线状态|未收束事项|旁白|台词|台詞)\s*(?:[：:]\s*([^】\]］]*))?[】\]］]""")
+        val tagPattern = Regex("""[【\[［]\s*(状态|情绪|心情|心跳|位置|本轮简述|用户发言意图分析|私聊回合状态|当前主线|用户本轮作用|本轮承接|本轮新增推进|主线状态|未收束事项|旁白|台词|台詞)\s*(?:[：:]\s*([^】\]］]*))?[】\]］]""")
         val segments = mutableListOf<Segment>()
         var emotion = ""
+        var heartbeatLevel: Int? = null
         var location = ""
         var state = ""
         var continuity = ""
@@ -195,6 +197,7 @@ class AIService(
                 "私聊回合状态" -> Unit
                 "状态" -> if (state.isBlank()) state = text.take(20)
                 "情绪", "心情" -> if (emotion.isBlank()) emotion = text.take(10)
+                "心跳" -> if (heartbeatLevel == null) heartbeatLevel = com.rhodes.privatechat.shared.model.HeartbeatRules.parse(text)
                 "位置" -> if (location.isBlank()) location = text.take(30)
                 "本轮简述" -> if (continuity.isBlank()) continuity = text.take(160)
                 "用户发言意图分析" -> if (userIntentAnalysis.isBlank()) userIntentAnalysis = text.take(800)
@@ -226,7 +229,7 @@ class AIService(
                 }
             }
         }
-        return OfflineModeResponse(emotion = emotion, location = location, state = state, continuity = continuity, userIntentAnalysis = userIntentAnalysis, turnUserType = turnUserType, turnAnchor = turnAnchor, turnAdvance = turnAdvance, turnStatus = turnStatus, turnUnresolved = turnUnresolved, segments = segments.ifEmpty { null })
+        return OfflineModeResponse(emotion = emotion, heartbeatLevel = heartbeatLevel, location = location, state = state, continuity = continuity, userIntentAnalysis = userIntentAnalysis, turnUserType = turnUserType, turnAnchor = turnAnchor, turnAdvance = turnAdvance, turnStatus = turnStatus, turnUnresolved = turnUnresolved, segments = segments.ifEmpty { null })
     }
 
     private fun parseSegmentsLenient(raw: String): List<Segment> {

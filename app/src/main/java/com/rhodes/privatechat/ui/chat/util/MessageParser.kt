@@ -77,7 +77,7 @@ object MessageParser {
                 result
             } catch (e: Exception) {
                 ChatTrace.e("Parser", "ERROR id=${msg.id} type=${msg.type} sender=${msg.senderName} contentLength=${msg.content.length} err=${e.message}", e)
-                listOf(ChatUiMessage(msg.id, msg.senderName.ifBlank { "系统" }, Gray100, sanitizeVisibleSegmentContent(msg.content).ifBlank { "[消息解析失败]" }, msg.timestamp, isSystem = msg.type == "system", originalMessageId = msg.id))
+                listOf(ChatUiMessage(msg.id, msg.senderName.ifBlank { "系统" }, Gray100, sanitizeVisibleSegmentContent(com.rhodes.privatechat.shared.model.BodyTouchRecords.visible(msg.content)).ifBlank { "[消息解析失败]" }, msg.timestamp, isSystem = msg.type == "system", originalMessageId = msg.id))
             }
         }
         ChatTrace.d("Parser", "done isGroup=$isGroup resultCount=${parsed.size} ids=${ChatTrace.ids(parsed.map { it.id })}")
@@ -414,7 +414,7 @@ object MessageParser {
     }.getOrDefault(emptySet())
 
     private fun sanitizeVisibleSegmentContent(content: String): String {
-        var result = content
+        var result = content.replace(Regex("[【\\[［]心跳(?:[：:]\\s*[^】\\]］]*)?[】\\]］](?:[ \t]*(?:[1-5１-５](?:级)?))?"), "")
         result = result.replace(
             Regex("[【\\[［](?:上一轮状态|当前对话进展|已验证的连续性状态|本轮参考资料|私聊回合状态|当前主线|用户本轮作用|本轮承接|本轮新增推进|主线状态|未收束事项|用户发言意图分析)[】\\]］][\\s\\S]*?(?=[【\\[［](?:状态|心情|位置|本轮简述|旁白|台词|台詞)[】\\]］]|$)"),
             " "
@@ -522,8 +522,8 @@ object MessageParser {
     )
 
     private fun userMsg(msg: ChatMessageEntity, userAvatarUri: String, restartAt: Long) = ChatUiMessage(
-        msg.id, "我", Primary, msg.content, msg.timestamp,
-        isMe = true, avatarUri = userAvatarUri, mode = msg.mode, isArchived = isArchived(msg, restartAt), originalMessageId = msg.id
+        msg.id, "我", Primary, com.rhodes.privatechat.shared.model.BodyTouchRecords.visible(msg.content), msg.timestamp,
+        isMe = true, avatarUri = userAvatarUri, mode = msg.mode, quoteJson = msg.quoteJson, isArchived = isArchived(msg, restartAt), originalMessageId = msg.id
     )
 
     private fun otherMsg(msg: ChatMessageEntity, color: Color, avatarUri: String, restartAt: Long) = ChatUiMessage(

@@ -39,6 +39,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -87,6 +88,8 @@ fun ChatInputBar(
     menuItems: @Composable (() -> Unit)? = null,
     showModePicker: androidx.compose.runtime.MutableState<Boolean> = remember { mutableStateOf(false) },
     forceSendEnabled: Boolean = false,
+    quote: com.rhodes.privatechat.shared.model.MessageQuote? = null,
+    onCancelQuote: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showInspire by remember { mutableStateOf(false) }
@@ -99,6 +102,9 @@ fun ChatInputBar(
         }
     }
 
+    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    LaunchedEffect(quote) { if(quote != null) { focus.requestFocus(); keyboard?.show() } }
     val terminal = isRhodesTerminal
     Column(modifier = modifier.fillMaxWidth()
         .clip(if (isFrostedGlass || isLiquidGlass) RoundedCornerShape(28.dp) else RoundedCornerShape(0.dp))
@@ -151,6 +157,7 @@ fun ChatInputBar(
             }
         }
 
+        if (quote != null) Box(Modifier.padding(horizontal=12.dp)) { QuotePreview(quote, onCancelQuote) }
         // 输入行
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (onGenerateSuggestions != null) {
@@ -170,7 +177,7 @@ fun ChatInputBar(
                 value = tfValue, onValueChange = { newValue ->
                     tfValue = newValue
                     onTextChange(newValue.text)
-                }, modifier = Modifier.weight(1f),
+                }, modifier = Modifier.weight(1f).focusRequester(focus),
                 placeholder = { Text(placeholder, fontSize = 14.sp, color = TextTertiary) },
                 shape = if (terminal && !isFrostedGlass) TerminalPanelShape else RoundedCornerShape(24.dp), singleLine = false, enabled = true,
                 minLines = 1, maxLines = 4,

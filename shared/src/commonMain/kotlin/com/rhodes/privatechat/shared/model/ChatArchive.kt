@@ -39,6 +39,7 @@ data class ChatArchiveContext(
     val turnState: PrivateTurnState? = null,
     val previousSummary: String = "",
     val sourceMessagesJson: String = "",
+    val innerThought: InnerThoughtSnapshot? = null,
 )
 
 /** Kept separate from prompt history limits: saving more rounds must not grow every request. */

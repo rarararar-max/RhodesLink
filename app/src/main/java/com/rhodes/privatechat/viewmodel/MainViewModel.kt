@@ -1,5 +1,7 @@
 package com.rhodes.privatechat.viewmodel
 
+import com.rhodes.privatechat.shared.model.contextContent
+import com.rhodes.privatechat.shared.model.MessageQuote
 import android.app.Application
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
@@ -175,7 +177,10 @@ class MainViewModel(
         settings = settings,
         appState = appState,
         scope = viewModelScope,
-        onSessionDeleting = { sessionId -> chatViewModel.cancelSessionRequests(sessionId) },
+        onSessionDeleting = { sessionId ->
+            com.rhodes.privatechat.viewmodel.shared.InnerThoughtStore(settings).clear(sessionId)
+            chatViewModel.cancelSessionRequests(sessionId)
+        },
         onSelectedOperatorUpdated = { op ->
             if (op != null && op.id == chatViewModel.selectedOperator.value?.id) {
                 chatViewModel.updateSelectedOperator(op)
@@ -467,7 +472,7 @@ class MainViewModel(
             .distinct().sorted()
             .map { PromptPlaceholderRegistry.unsupportedWarning(it) }
         val reserved = when (type) {
-            "private" -> setOf("状态", "心情", "位置", "私聊回合状态", "当前主线", "用户本轮作用", "本轮承接", "本轮新增推进", "主线状态", "未收束事项", "本轮简述", "旁白", "台词", "台詞")
+            "private" -> setOf("状态", "心情", "心跳", "位置", "私聊回合状态", "当前主线", "用户本轮作用", "本轮承接", "本轮新增推进", "主线状态", "未收束事项", "本轮简述", "旁白", "台词", "台詞")
             "group" -> setOf("群聊回合状态", "当前主线", "用户本轮作用", "本轮承接", "本轮新增推进", "主线状态", "下轮焦点", "本轮剧情简述", "旁白", "发言人", "台词", "台詞")
             else -> emptySet()
         }
@@ -995,11 +1000,12 @@ ${recentTalk.takeLast(6).joinToString("\n").ifBlank { "暂无" }}
         val prompt = promptLayers.system
         val naturalRuntimeContext = sharedUtils.buildNaturalRuntimeContext("private_proactive", replacements)
         // A proactive opening sees timestamped history so it cannot treat last night's context as current.
-        val conversation = mutableListOf(AiMessage("system", prompt))
+        val conversation = mutableListOf(AiMessage("system", com.rhodes.privatechat.viewmodel.shared.HeartbeatProtocol.appendTo(prompt)))
         history.takeLast(10).forEach { message ->
             val content = proactiveMessageText(message)
             if (content.isNotBlank()) conversation += AiMessage(if (message.isMe) "user" else "assistant", content)
         }
+        com.rhodes.privatechat.shared.model.InnerThoughtContext.inject(conversation, chatViewModel.privateInnerThought(session))
         conversation += AiMessage(
                 "user",
                 """$naturalRuntimeContext
@@ -1009,7 +1015,8 @@ ${recentTalk.takeLast(6).joinToString("\n").ifBlank { "暂无" }}
                 请依据上述资料主动向用户发送一条消息。
                 必须先依次输出【状态】【心情】【位置】，每个标签恰好一次。
                 状态不超过10字，心情不超过5字，位置不超过10字。
-                然后输出一条【台词】。不要输出【旁白】、JSON 或额外说明。""".trimIndent()
+                然后输出一条【台词】。不要输出【旁白】、JSON 或额外说明。
+                ${com.rhodes.privatechat.viewmodel.shared.HeartbeatProtocol.REMINDER}""".trimIndent()
             )
         try {
             var normalized = normalizeProactiveResponse(
@@ -1354,8 +1361,11 @@ ${recentTalk.takeLast(6).joinToString("\n").ifBlank { "暂无" }}
 
             请补一句。
         """.trimIndent()
+        val followUpMessages = mutableListOf(AiMessage("system", system))
+        com.rhodes.privatechat.shared.model.InnerThoughtContext.inject(followUpMessages, chatViewModel.privateInnerThought(session))
+        followUpMessages.add(AiMessage("user", user))
         val raw = withTimeout(60_000) {
-            sharedUtils.chat(listOf(AiMessage("system", system), AiMessage("user", user)), "ProactivePrivateFollowUp")
+            sharedUtils.chat(followUpMessages, "ProactivePrivateFollowUp")
         }
         val line = raw.trim().lineSequence()
             .firstOrNull { it.isNotBlank() }
@@ -1812,6 +1822,7 @@ ${recentTalk.takeLast(6).joinToString("\n").ifBlank { "暂无" }}
     fun markAllRead() = sessionViewModel.markAllRead()
 
     fun deleteSession(sessionId: String) {
+        com.rhodes.privatechat.viewmodel.shared.InnerThoughtStore(settings).clear(sessionId)
         chatViewModel.cancelSessionRequests(sessionId)
         sessionViewModel.deleteSession(sessionId)
     }
@@ -1918,7 +1929,7 @@ ${recentTalk.takeLast(6).joinToString("\n").ifBlank { "暂无" }}
                         }
                     }
                 } catch (_: Exception) { msg.content.take(80) }
-            } else msg.content.take(80)
+            } else msg.contextContent(300, 180)
             "$name：$content"
         }
         val prompt = """
@@ -3459,7 +3470,7 @@ ${recentTalk.takeLast(6).joinToString("\n").ifBlank { "暂无" }}
                             .filter { it.timestamp in yesterdayStart until yesterdayEnd && it.type != "system" }
                             .takeLast(12)
                             .joinToString("\n") { message ->
-                                "${if (message.isMe) profile.nickname else op.name}：${visibleDiaryMessageContent(message.content, message.type).take(90)}"
+                                "${if (message.isMe) profile.nickname else op.name}：${(if (message.isMe && message.quoteJson != null) message.contextContent(300,180) else visibleDiaryMessageContent(message.content, message.type).take(90))}"
                             }
                     }
                     ?.takeIf { it.isNotBlank() }

@@ -53,6 +53,36 @@ class ModelConfigurationCompatibilityTest {
         assertEquals("auto", repository().visionMode)
     }
 
+    @Test fun automaticDeepSeekVisionDoesNotRequireChatTestMarker() {
+        val settings = repository(mapOf("provider" to "deepseek", "model_name" to "deepseek-flash",
+            "api_key" to "test-chat", "vision_mode" to "auto"))
+        assertFalse(settings.deepSeekAutoReady)
+        assertTrue(settings.hasVisionConfiguration())
+        assertNull(settings.visionConfigurationError())
+        assertEquals(resolveVisionConfiguration("auto", settings.provider, settings.modelName, settings.apiKey,
+            settings.visionProvider, settings.visionBaseUrl, settings.visionApiKey, settings.visionModelName),
+            settings.effectiveVisionConfiguration())
+        settings.markDeepSeekChatVerified("old-key", "old-model")
+        assertTrue(settings.hasVisionConfiguration())
+        settings.apiKey = "replacement-chat-key"
+        assertEquals("replacement-chat-key", settings.effectiveVisionConfiguration().apiKey)
+        assertTrue(settings.hasVisionConfiguration())
+    }
+
+    @Test fun unsupportedAutoModelAndMissingFieldsHaveActionableErrors() {
+        val settings = repository(mapOf("provider" to "deepseek", "model_name" to "unknown-model",
+            "api_key" to "test-chat", "vision_mode" to "auto", "vision_api_key" to "old-key"))
+        assertFalse(settings.hasVisionConfiguration())
+        assertTrue(settings.visionConfigurationError()!!.contains("当前对话型号"))
+        settings.modelName = "deepseek-flash"
+        settings.apiKey = ""
+        assertFalse(settings.hasVisionConfiguration())
+        assertTrue(settings.visionConfigurationError()!!.contains("对话模型名和密钥"))
+        settings.visionMode = "independent"
+        assertTrue(settings.hasVisionConfiguration())
+        assertNull(settings.visionConfigurationError())
+    }
+
     @Test fun existingChatSettingsPreserveLegacyDefaultVision() {
         assertEquals("independent", repository(mapOf("api_key" to "test-chat-key")).visionMode)
     }

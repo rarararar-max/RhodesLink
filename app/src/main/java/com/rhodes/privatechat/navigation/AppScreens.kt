@@ -140,6 +140,7 @@ data class ChatOperator(val operatorId: String) : Screen {
                 operator = operator,
                 onBack = { navigator.pop() },
                 onEditOperator = { navigator.push(EditOperator(operator.id)) },
+                onEditBodyTouch = { navigator.push(BodyTouchEditorRoute(operator.id)) },
                 onViewStatus = { navigator.push(OperatorDetailRoute(operator.id)) },
                 onViewHistory = { navigator.push(ChatHistoryRoute(operator.id)) },
                 onViewArchives = { navigator.push(ChatArchiveRoute(operator.id)) },
@@ -333,7 +334,7 @@ data class EditOperator(val opId: String) : Screen {
         val op = remember(operators) { operators.find { it.id == opId } }
         LaunchedEffect(op) { if (op == null && operators.isNotEmpty()) navigator.pop() }
         if (op != null) {
-            com.rhodes.privatechat.ui.editor.OperatorEditScreen(viewModel = viewModel, operator = op, onBack = { navigator.pop() }, onManageMemories = { navigator.push(OperatorMemoryRoute(op.id)) })
+            com.rhodes.privatechat.ui.editor.OperatorEditScreen(viewModel = viewModel, operator = op, onBack = { navigator.pop() }, onManageMemories = { navigator.push(OperatorMemoryRoute(op.id)) }, onEditBodyTouch = { navigator.push(BodyTouchEditorRoute(op.id)) })
         }
     }
 }
@@ -904,5 +905,21 @@ data object StartupSettingsRoute : Screen {
     @Composable override fun Content() {
         val navigator = LocalNavigator.currentOrThrow
         com.rhodes.privatechat.ui.settings.StartupSettingsScreen(onBack = { navigator.pop() })
+    }
+}
+
+
+data class BodyTouchEditorRoute(val operatorId: String) : Screen {
+    @Composable
+    override fun Content() {
+        val navigator = LocalNavigator.currentOrThrow
+        val viewModel: MainViewModel = koinViewModel()
+        val operators by viewModel.operators.collectAsState()
+        val operator = operators.firstOrNull { it.id == operatorId }
+        if (operator != null) {
+            com.rhodes.privatechat.ui.bodytouch.BodyTouchEditorScreen(operatorId, operator.name) { navigator.pop() }
+        } else {
+            androidx.compose.material3.Text("角色不存在或正在加载")
+        }
     }
 }

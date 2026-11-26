@@ -87,9 +87,15 @@ fun ChatHeader(
     onModeClick: (() -> Unit)? = null,
     voiceEnabled: Boolean? = null,
     onVoiceToggle: (() -> Unit)? = null,
+    showHeartbeat: Boolean = false,
+    heartbeatReading: com.rhodes.privatechat.shared.model.HeartbeatReading? = null,
+    heartbeatAnimated: Boolean = true,
     menuContent: @Composable () -> Unit = {},
 ) {
     var showMenu by remember { mutableStateOf(false) }
+    var showStatus by remember { mutableStateOf(false) }
+    val openStatus: () -> Unit = { showStatus = true }
+    if (showStatus) ChatStatusDialog(statusDetails, heartbeatReading, heartbeatAnimated) { showStatus = false }
     if (isRhodesTerminal) {
         val modeCode = when (mode) { "online" -> "COMMS"; "director" -> "DIRECT"; else -> "FIELD" }
         val modeHint = when (mode) { "online" -> "线上通讯"; "director" -> "导演模式"; else -> "线下互动" }
@@ -121,14 +127,20 @@ fun ChatHeader(
                 }
                 Spacer(Modifier.width(9.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    HeaderSubtitle(
-                        text = subtitleText.ifBlank { if (showGroupIcon) "群聊频道已连接" else "与${title}的专属通讯" },
-                        statusDetails = statusDetails,
-                        fontSize = 10.sp,
-                    )
+                    if (showHeartbeat && !showGroupIcon) {
+                        HeartbeatHeaderIdentity(title, heartbeatReading, heartbeatAnimated,
+                            subtitleText.ifBlank { "与${title}的专属通讯" }, openStatus,
+                            modeLabel = modeHint, onModeClick = onModeClick, isLoading = isLoading)
+                    } else {
+                        Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        HeaderSubtitle(
+                            text = subtitleText.ifBlank { if (showGroupIcon) "群聊频道已连接" else "与${title}的专属通讯" },
+                            onClick = if (statusDetails != null) openStatus else null,
+                            fontSize = 10.sp,
+                        )
+                    }
                 }
-                Column(horizontalAlignment = Alignment.End, modifier = Modifier.then(if (onModeClick != null) Modifier.clickable { onModeClick() } else Modifier)) {
+                if (!showHeartbeat || showGroupIcon) Column(horizontalAlignment = Alignment.End, modifier = Modifier.then(if (onModeClick != null) Modifier.clickable { onModeClick() } else Modifier)) {
                     Text(modeCode, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Primary, letterSpacing = 0.7.sp)
                     Text(modeHint, fontSize = 9.sp, color = TextTertiary)
                 }
@@ -190,6 +202,11 @@ fun ChatHeader(
             Spacer(modifier = Modifier.width(8.dp))
 
             Column(modifier = Modifier.weight(1f)) {
+                if (showHeartbeat && !showGroupIcon) {
+                    HeartbeatHeaderIdentity(title, heartbeatReading, heartbeatAnimated, subtitleText, openStatus,
+                        modeLabel = when (mode) { "online" -> "线上"; "director" -> "导演"; else -> "线下" },
+                        onModeClick = onModeClick, isLoading = isLoading)
+                } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(title, modifier = Modifier.weight(1f, fill = false), fontSize = if (showGroupIcon) 16.sp else 17.sp,
                         fontWeight = if (showGroupIcon) FontWeight.SemiBold else FontWeight.Bold,
@@ -221,10 +238,18 @@ fun ChatHeader(
                     }
                 }
                 if (subtitleText.isNotBlank()) {
-                    HeaderSubtitle(text = subtitleText, statusDetails = statusDetails, fontSize = 11.sp)
+                    HeaderSubtitle(text = subtitleText, fontSize = 11.sp, onClick = if (statusDetails != null) openStatus else null)
+                }
                 }
             }
 
+            if (showHeartbeat && !showGroupIcon && voiceEnabled != null && onVoiceToggle != null) {
+                IconButton(onClick = onVoiceToggle, modifier = Modifier.size(32.dp)) {
+                    Icon(if (voiceEnabled) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
+                        if (voiceEnabled) "关闭自动语音" else "开启自动语音",
+                        tint = if (voiceEnabled) Primary else TextTertiary, modifier = Modifier.size(18.dp))
+                }
+            }
             Box {
                 IconButton(onClick = { showMenu = true }, modifier = Modifier.clip(CircleShape).background(Card.copy(alpha = 0.38f))) {
                     Icon(Icons.Default.MoreVert, null, tint = TextPrimary)
@@ -241,45 +266,14 @@ fun ChatHeader(
 }
 
 @Composable
-private fun HeaderSubtitle(
+internal fun HeaderSubtitle(
     text: String,
-    statusDetails: ChatStatusDetails?,
     fontSize: androidx.compose.ui.unit.TextUnit,
+    onClick: (() -> Unit)? = null,
 ) {
-    var showStatus by remember { mutableStateOf(false) }
-    Box {
-        Text(
-            text = text,
-            fontSize = fontSize,
-            color = TextSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = if (statusDetails != null) Modifier.clickable { showStatus = !showStatus } else Modifier,
-        )
-        if (statusDetails != null) {
-            ThemedDropdownMenu(
-                expanded = showStatus,
-                onDismissRequest = { showStatus = false },
-            ) {
-                StatusMenuItem("心情", statusDetails.emotion) { showStatus = false }
-                StatusMenuItem("位置", statusDetails.location) { showStatus = false }
-                StatusMenuItem("状态", statusDetails.activity) { showStatus = false }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StatusMenuItem(label: String, value: String, onClick: () -> Unit) {
-    DropdownMenuItem(
-        text = {
-            Column {
-                Text(label, fontSize = 11.sp, color = TextTertiary)
-                Text(value.ifBlank { "未确认" }, fontSize = 13.sp, color = TextPrimary, maxLines = 3)
-            }
-        },
-        onClick = onClick,
-    )
+    Text(text = text, fontSize = fontSize, color = TextSecondary,
+        maxLines = 1, overflow = TextOverflow.Ellipsis,
+        modifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
 }
 
 /**

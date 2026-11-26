@@ -76,6 +76,11 @@ object DatabaseCompatibility {
                         ensureCoreChatSchema(db)
                         ensureCompatibilitySchema(db)
                     }
+                    // Only repair the new column once its numbered migration is already marked applied.
+                    // Older schemas must let 24.sqm add it, otherwise ALTER TABLE would duplicate it.
+                    if (effectiveUserVersion >= 25 && tableExists(db, "chat_messages") && "quoteJson" !in existingColumns(db, "chat_messages")) {
+                        db.execSQL("ALTER TABLE chat_messages ADD COLUMN quoteJson TEXT")
+                    }
                     advanceUserVersionIfSchemaComplete(db, effectiveUserVersion)
                 }
                 normalizeLegacyMessageTimestamps(context, db)

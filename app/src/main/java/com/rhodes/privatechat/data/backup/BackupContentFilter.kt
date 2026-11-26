@@ -23,8 +23,8 @@ object BackupContentFilter {
                 operatorKnowledgeBaseAssignments = content.operatorKnowledgeBaseAssignments.takeIf { selection.knowledgeBases },
                 settings = content.settings?.let { values ->
                     when {
-                        selection.settings -> values
-                        selection.roles -> values.filterKeys(::isRoleSetting)
+                        selection.settings -> values.filterKeys { (!it.startsWith("inner_thought_") && !it.startsWith("body_touch_live_")) || selection.chats }
+                        selection.roles -> values.filterKeys { isRoleSetting(it) || (selection.chats && (it.startsWith("inner_thought_") || it.startsWith("body_touch_live_"))) }
                         else -> null
                     }
                 },
@@ -52,6 +52,13 @@ object BackupContentFilter {
                 operators = content.operators?.map { it.copy(avatarUri = portableUri(it.avatarUri)) },
                 sessions = content.sessions?.map { it.copy(avatarUri = portableUri(it.avatarUri)) },
                 settings = content.settings?.toMutableMap()?.apply {
+                    keys.filter { it.startsWith("body_touch_config_") }.toList().forEach { key ->
+                        val config = com.rhodes.privatechat.shared.model.BodyTouchCodec.decode(this[key].orEmpty().removePrefix("s:"))
+                        this[key] = "s:" + com.rhodes.privatechat.shared.model.BodyTouchCodec.encode(config.mapImages {
+                            // Built-in art ships with the app and needs no media entry.
+                            if (it.startsWith("file:///android_asset/body_touch/")) it else portableUri(it)
+                        })
+                    }
                     this["user_avatar_uri"] = this["user_avatar_uri"]?.let(::settingUri).orEmpty()
                     keys.filter { it.startsWith("bg_") || it.startsWith("gbg_") }.toList().forEach { key ->
                         this[key] = this[key]?.let(::settingUri).orEmpty()
@@ -63,7 +70,7 @@ object BackupContentFilter {
     }
 
     private fun isRoleSetting(key: String): Boolean =
-        key.startsWith("operator_prompt_slot_") ||
+        key.startsWith("body_touch_config_") || key.startsWith("operator_prompt_slot_") ||
             key.startsWith("msg_") ||
             key.startsWith("dyn_") ||
             key.startsWith("voice_volume_") ||

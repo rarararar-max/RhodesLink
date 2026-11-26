@@ -47,8 +47,8 @@ class MessageRepository(
     private var nextMessageId: Long? = null
 
     suspend fun getMessageById(id: Long): ChatMessage? = withContext(DatabaseDispatcher.dispatcher) {
-        db.chatMessagesQueries.getMessageById(id) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe ->
-            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L)
+        db.chatMessagesQueries.getMessageById(id) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe, quoteJson ->
+            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L, quoteJson)
         }.executeAsOneOrNull()
     }
 
@@ -57,64 +57,64 @@ class MessageRepository(
     }
 
     suspend fun getMessagesAfterCursor(sessionId: String, cursor: Long, restartAt: Long, limit: Long): List<ChatMessage> = withContext(DatabaseDispatcher.dispatcher) {
-        db.chatMessagesQueries.getMessagesAfterCursor(sessionId, cursor, restartAt, limit) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe ->
-            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L)
+        db.chatMessagesQueries.getMessagesAfterCursor(sessionId, cursor, restartAt, limit) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe, quoteJson ->
+            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L, quoteJson)
         }.executeAsList()
     }
 
     /** Replaced replies are committed only if the source still exists and has not changed. */
     suspend fun replaceReplyIfUnchanged(original: ChatMessage, replacement: String): Boolean = withContext(DatabaseDispatcher.dispatcher) {
         db.transactionWithResult {
-            val current = db.chatMessagesQueries.getMessageById(original.id) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe ->
-            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L)
+            val current = db.chatMessagesQueries.getMessageById(original.id) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe, quoteJson ->
+            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L, quoteJson)
         }.executeAsOneOrNull()
             if (current?.sessionId != original.sessionId || current.content != original.content) return@transactionWithResult false
             db.chatMessagesQueries.replaceMessageContentIfUnchanged(replacement, original.id, original.content)
             db.chatSessionsQueries.updateLastMessageIfNotNewer(previewFromAiJson(replacement), original.timestamp, original.sessionId, original.timestamp)
-            db.chatMessagesQueries.getMessageById(original.id) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe ->
-            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L)
+            db.chatMessagesQueries.getMessageById(original.id) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe, quoteJson ->
+            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L, quoteJson)
         }.executeAsOneOrNull()?.content == replacement
         }
     }
 
     // --- Messages ---
     fun getMessages(sessionId: String): Flow<List<ChatMessage>> =
-        db.chatMessagesQueries.getMessages(sessionId) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe ->
-            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L)
+        db.chatMessagesQueries.getMessages(sessionId) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe, quoteJson ->
+            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L, quoteJson)
         }.asFlow().mapToList(DatabaseDispatcher.dispatcher)
 
     fun getRecentMessages(sessionId: String, limit: Long): Flow<List<ChatMessage>> =
-        db.chatMessagesQueries.getRecentMessages(sessionId, limit) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe ->
-            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L)
+        db.chatMessagesQueries.getRecentMessages(sessionId, limit) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe, quoteJson ->
+            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L, quoteJson)
         }.asFlow().mapToList(DatabaseDispatcher.dispatcher)
 
     suspend fun getMessagesSync(sessionId: String): List<ChatMessage> = withContext(DatabaseDispatcher.dispatcher) {
-        db.chatMessagesQueries.getMessagesSync(sessionId) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe ->
-            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L)
+        db.chatMessagesQueries.getMessagesSync(sessionId) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe, quoteJson ->
+            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L, quoteJson)
         }.executeAsList()
     }
 
     suspend fun getAllMessagesForBackup(): List<ChatMessage> = withContext(DatabaseDispatcher.dispatcher) {
-        db.chatMessagesQueries.getAllMessagesForBackup { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe ->
-            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L)
+        db.chatMessagesQueries.getAllMessagesForBackup { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe, quoteJson ->
+            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L, quoteJson)
         }.executeAsList()
     }
 
     suspend fun getRecentMessagesSync(sessionId: String, limit: Long): List<ChatMessage> = withContext(DatabaseDispatcher.dispatcher) {
-        db.chatMessagesQueries.getRecentMessages(sessionId, limit) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe ->
-            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L)
+        db.chatMessagesQueries.getRecentMessages(sessionId, limit) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe, quoteJson ->
+            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L, quoteJson)
         }.executeAsList()
     }
 
     suspend fun getMessagesAfterPosition(sessionId: String, timestamp: Long, id: Long, limit: Long): List<ChatMessage> = withContext(DatabaseDispatcher.dispatcher) {
-        db.chatMessagesQueries.getMessagesAfterPosition(sessionId, timestamp, timestamp, id, limit) { mid, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, time, isMe ->
-            ChatMessage(mid, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), time, isMe != 0L)
+        db.chatMessagesQueries.getMessagesAfterPosition(sessionId, timestamp, timestamp, id, limit) { mid, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, time, isMe, quoteJson ->
+            ChatMessage(mid, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), time, isMe != 0L, quoteJson)
         }.executeAsList()
     }
 
     suspend fun getMessagesBefore(sessionId: String, beforeTimestamp: Long, beforeId: Long, limit: Long): List<ChatMessage> = withContext(DatabaseDispatcher.dispatcher) {
-        db.chatMessagesQueries.getMessagesBefore(sessionId, beforeTimestamp, beforeTimestamp, beforeId, limit) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe ->
-            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L)
+        db.chatMessagesQueries.getMessagesBefore(sessionId, beforeTimestamp, beforeTimestamp, beforeId, limit) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe, quoteJson ->
+            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L, quoteJson)
         }.executeAsList()
     }
 
@@ -171,7 +171,7 @@ class MessageRepository(
             message.id, sessionId, message.senderId, message.senderName, message.content,
             message.type, message.mode, message.emotion, message.activity, message.location,
             message.narration, message.segmentGroup, message.intimacyChange.toLong(), ts,
-            if (message.isMe) 1L else 0L
+            if (message.isMe) 1L else 0L, message.quoteJson
         )
         // System markers, failures and transient placeholders should not replace a real chat preview.
         if (message.type != "system" && !message.content.startsWith("正在重新生成") && !message.content.startsWith("上下文超限")) {
@@ -180,7 +180,7 @@ class MessageRepository(
                 "image" -> "[图片]"
                 "red_packet", "red_packet_reply_failed" -> "[红包]"
                 "gift_hidden", "gift_reply_failed" -> previewFromGiftPayload(message.content)
-                else -> message.content.take(50)
+                else -> com.rhodes.privatechat.shared.model.BodyTouchRecords.visible(message.content).take(50)
             }
             // A delayed reply or retry must never move a newer home preview backwards.
             db.chatSessionsQueries.updateLastMessageIfNotNewer(preview, ts, sessionId, ts)
@@ -197,7 +197,7 @@ class MessageRepository(
                     message.id, sessionId, message.senderId, message.senderName, message.content,
                     message.type, message.mode, message.emotion, message.activity, message.location,
                     message.narration, message.segmentGroup, message.intimacyChange.toLong(), ts,
-                    if (message.isMe) 1L else 0L,
+                    if (message.isMe) 1L else 0L, message.quoteJson,
                 )
                 if (message.type != "system" && !message.content.startsWith("正在重新生成") && !message.content.startsWith("上下文超限")) {
                     val preview = when (message.type) {
@@ -205,7 +205,7 @@ class MessageRepository(
                         "image" -> "[图片]"
                         "red_packet", "red_packet_reply_failed" -> "[红包]"
                 "gift_hidden", "gift_reply_failed" -> previewFromGiftPayload(message.content)
-                        else -> message.content.take(50)
+                        else -> com.rhodes.privatechat.shared.model.BodyTouchRecords.visible(message.content).take(50)
                     }
                     db.chatSessionsQueries.updateLastMessageIfNotNewer(preview, ts, sessionId, ts)
                 }
@@ -229,9 +229,9 @@ class MessageRepository(
                     message.id, sessionId, message.senderId, message.senderName, message.content,
                     message.type, message.mode, message.emotion, message.activity, message.location,
                     message.narration, message.segmentGroup, message.intimacyChange.toLong(), ts,
-                    if (message.isMe) 1L else 0L,
+                    if (message.isMe) 1L else 0L, message.quoteJson,
                 )
-                val preview = if (message.type == "ai_json") previewFromAiJson(message.content) else message.content.take(50)
+                val preview = if (message.type == "ai_json") previewFromAiJson(message.content) else com.rhodes.privatechat.shared.model.BodyTouchRecords.visible(message.content).take(50)
                 db.chatSessionsQueries.updateLastMessageIfNotNewer(preview, ts, sessionId, ts)
                 db.replyTurnsQueries.completeReplyTurn(now, now, turnId, leaseToken)
                 completed = true
@@ -249,7 +249,7 @@ class MessageRepository(
             message.id, message.sessionId, message.senderId, message.senderName, message.content,
             message.type, message.mode, message.emotion, message.activity, message.location,
             message.narration, message.segmentGroup, message.intimacyChange.toLong(), ts,
-            if (message.isMe) 1L else 0L
+            if (message.isMe) 1L else 0L, message.quoteJson
         )
     } }
 
@@ -259,8 +259,8 @@ class MessageRepository(
             ChatSession(id, operatorId, operatorName, lastMessage, lastTime, mode, isPinned != 0L, unreadCount.toInt(), members, rules, avatarUri, mutedMembers)
         }.executeAsList()
         sessions.forEach { session ->
-            val latest = db.chatMessagesQueries.getRecentMessages(session.id, 1) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe ->
-                ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L)
+            val latest = db.chatMessagesQueries.getRecentMessages(session.id, 1) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe, quoteJson ->
+                ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L, quoteJson)
             }.executeAsOneOrNull()
             if (latest == null || latest.timestamp <= 0L) return@forEach
             val preview = when (latest.type) {
@@ -269,7 +269,7 @@ class MessageRepository(
                 "red_packet", "red_packet_reply_failed" -> "[红包]"
                 "gift_hidden", "gift_reply_failed" -> previewFromGiftPayload(latest.content)
                 "system" -> null
-                else -> latest.content.take(50)
+                else -> com.rhodes.privatechat.shared.model.BodyTouchRecords.visible(latest.content).take(50)
             } ?: return@forEach
             db.chatSessionsQueries.updateLastMessageIfNotNewer(preview, latest.timestamp, session.id, latest.timestamp)
         }
@@ -340,21 +340,21 @@ class MessageRepository(
     }
 
     suspend fun getMessagesInRange(start: Long, end: Long): List<ChatMessage> = withContext(DatabaseDispatcher.dispatcher) {
-        db.chatMessagesQueries.getMessagesInRange(start, end) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe ->
-            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L)
+        db.chatMessagesQueries.getMessagesInRange(start, end) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe, quoteJson ->
+            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L, quoteJson)
         }.executeAsList()
     }
 
     suspend fun searchMessagesInSession(sessionId: String, keyword: String, limit: Long = 200): List<ChatMessage> = withContext(DatabaseDispatcher.dispatcher) {
         val like = "%${keyword.replace("%", "\\%").replace("_", "\\_")}%"
-        db.chatMessagesQueries.searchMessagesInSession(sessionId, like, limit) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe ->
-            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L)
+        db.chatMessagesQueries.searchMessagesInSession(sessionId, like, limit) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe, quoteJson ->
+            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L, quoteJson)
         }.executeAsList()
     }
 
     suspend fun getMessagesBySessionInRange(sessionId: String, start: Long, end: Long): List<ChatMessage> = withContext(DatabaseDispatcher.dispatcher) {
-        db.chatMessagesQueries.getMessagesBySessionInRange(sessionId, start, end) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe ->
-            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L)
+        db.chatMessagesQueries.getMessagesBySessionInRange(sessionId, start, end) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe, quoteJson ->
+            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L, quoteJson)
         }.executeAsList()
     }
 

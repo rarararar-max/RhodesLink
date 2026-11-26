@@ -29,8 +29,8 @@ android {
         applicationId = "com.buzidongshouhuoji.privatechat"
         minSdk = 26
         targetSdk = 35
-        versionCode = 78
-        versionName = "1.14.31"
+        versionCode = 81
+        versionName = "1.14.34"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -103,6 +103,7 @@ dependencies {
     androidTestImplementation(libs.androidx.security.crypto)
     androidTestImplementation(libs.sqldelight.android)
     androidTestImplementation(libs.multiplatform.settings)
+    androidTestImplementation(libs.ktor.client.core)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(platform(libs.androidx.compose.bom))

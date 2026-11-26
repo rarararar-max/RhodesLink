@@ -109,7 +109,10 @@ data class OfflineModeResponse(
     val narration: String = "",
     val dialogue: String = "",
     val affection_mod: Int = 0,
-    val segments: List<Segment>? = null
+    val segments: List<Segment>? = null,
+    @SerialName("heartbeat_level")
+    @Serializable(with = HeartbeatLevelSerializer::class)
+    val heartbeatLevel: Int? = null
 )
 
 @Serializable

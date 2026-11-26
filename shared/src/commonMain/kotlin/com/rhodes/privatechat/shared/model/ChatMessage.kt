@@ -18,5 +18,6 @@ data class ChatMessage(
     val segmentGroup: String = "",
     val intimacyChange: Int = 0,
     val timestamp: Long = 0L,
-    val isMe: Boolean
+    val isMe: Boolean,
+    val quoteJson: String? = null
 )

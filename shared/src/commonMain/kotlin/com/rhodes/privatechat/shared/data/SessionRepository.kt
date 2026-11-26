@@ -119,11 +119,11 @@ class SessionRepository(private val wrapper: DatabaseWrapper) {
         val session = db.chatSessionsQueries.getSessionByOperator(operatorId, operatorId) { id, opId, opName, lastMsg, lastTime, mode, isPinned, unreadCount, members, rules, avatar, muted ->
             ChatSession(id, opId, opName, lastMsg, lastTime, mode, isPinned != 0L, unreadCount.toInt(), members, rules, avatar, muted)
         }.executeAsOneOrNull() ?: return@withContext null
-        val recentMsgs = db.chatMessagesQueries.getMessagesSync(session.id) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe ->
-            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L)
+        val recentMsgs = db.chatMessagesQueries.getMessagesSync(session.id) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe, quoteJson ->
+            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L, quoteJson)
         }.executeAsList().takeLast(5)
         if (recentMsgs.isEmpty()) return@withContext null
-        recentMsgs.joinToString("\n") { "${if (it.isMe) "用户" else it.senderName}：${it.content.take(80)}" }
+        recentMsgs.joinToString("\n") { "${if (it.isMe) "用户" else it.senderName}：${it.contextContent(160,80)}" }
     }
 
     suspend fun getPrivateChatContext(operatorId: String): String? = withContext(Dispatchers.Default) {
@@ -134,8 +134,8 @@ class SessionRepository(private val wrapper: DatabaseWrapper) {
             Memory(id, sid, opId, try { MemoryType.valueOf(type) } catch (_: Exception) { MemoryType.LONG_TERM }, content, keywords, preferences, taboos, createdAt, expiresAt)
         }.executeAsOneOrNull()?.content?.take(100)
         val cutoff = System.currentTimeMillis() - 3 * 24 * 60 * 60 * 1000L
-        val recentMsgs = db.chatMessagesQueries.getMessagesSync(session.id) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe ->
-            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L)
+        val recentMsgs = db.chatMessagesQueries.getMessagesSync(session.id) { id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange, timestamp, isMe, quoteJson ->
+            ChatMessage(id, sid, senderId, senderName, content, type, mode, emotion, activity, location, narration, segmentGroup, intimacyChange.toInt(), timestamp, isMe != 0L, quoteJson)
         }.executeAsList().filter { it.timestamp >= cutoff }.takeLast(2)
         if (recentMsgs.isEmpty() && impression == null) return@withContext null
         val lines = mutableListOf<String>()
@@ -156,7 +156,7 @@ class SessionRepository(private val wrapper: DatabaseWrapper) {
                         }.joinToString(" ")
                     } else ""
                 } catch (_: Exception) { "" }
-            } else m.content.take(80)
+            } else com.rhodes.privatechat.shared.model.BodyTouchRecords.prompt(m.content).take(300)
             lines.add("$name：$text")
         }
         lines.joinToString("\n")

@@ -2,6 +2,7 @@ package com.rhodes.privatechat.ui.group
 
 import com.rhodes.privatechat.shared.voice.createConfiguredAsrGateway
 import com.rhodes.privatechat.shared.modelgateway.hasVisionConfiguration
+import com.rhodes.privatechat.shared.modelgateway.visionConfigurationError
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -85,6 +86,9 @@ fun GroupDetailScreen(viewModel: MainViewModel, groupName: String, onBack: () ->
     var currentMode by remember(groupId) { mutableStateOf(settings.getGroupMode(groupId)) }
     val showModePicker = remember(groupId) { mutableStateOf(false) }
     var inputText by rememberSaveable(groupId) { mutableStateOf("") }
+    var quoteSource by remember(groupId) { mutableStateOf<Pair<Long,Int>?>(null) }
+    var pendingQuote by remember(groupId) { mutableStateOf<com.rhodes.privatechat.shared.model.MessageQuote?>(null) }
+
     var pendingImageUri by rememberSaveable(groupId) { mutableStateOf("") }
     var imageSending by rememberSaveable(groupId) { mutableStateOf(false) }
     var messageSaving by rememberSaveable(groupId) { mutableStateOf(false) }
@@ -126,6 +130,7 @@ fun GroupDetailScreen(viewModel: MainViewModel, groupName: String, onBack: () ->
         }
     }
 
+    LaunchedEffect(pendingImageUri, recordingVoice) { if(pendingImageUri.isNotBlank() || recordingVoice) pendingQuote=null }
     LaunchedEffect(recordingVoice) {
         while (recordingVoice) {
             if (audioController.hasReachedRecordingLimit() || audioController.hasRecordingStopped()) { stopAndRecognizeVoice(); break }
@@ -143,6 +148,7 @@ fun GroupDetailScreen(viewModel: MainViewModel, groupName: String, onBack: () ->
 
     val groupMessages by viewModel.groupMessages.collectAsState()
     val groupRestartAt by viewModel.groupRestartAt.collectAsState()
+    LaunchedEffect(groupRestartAt) { pendingQuote=null }
     val isLoadingOlder by viewModel.isLoadingOlderGroupMessages.collectAsState()
     val hasMoreMessages by viewModel.hasMoreGroupMessages.collectAsState()
     val groupLoading by viewModel.groupLoading.collectAsState()
@@ -233,6 +239,14 @@ fun GroupDetailScreen(viewModel: MainViewModel, groupName: String, onBack: () ->
         }
     }
 
+    LaunchedEffect(uiMessages, pendingQuote, quoteSource) {
+        val source=quoteSource
+        if(pendingQuote!=null && source!=null && uiMessages.none {it.originalMessageId==source.first && it.segmentIndex==source.second}) {
+            pendingQuote=null;quoteSource=null
+            android.widget.Toast.makeText(ctx,"原台词已不可用，已取消未发送的引用",android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
     LaunchedEffect(groupMessages, groupId) {
         if (groupId.isNotBlank()) displayEvents = kotlinx.coroutines.withTimeoutOrNull(1_500L) { viewModel.getDisplayEvents(groupId) }.orEmpty()
     }
@@ -309,6 +323,7 @@ fun GroupDetailScreen(viewModel: MainViewModel, groupName: String, onBack: () ->
 
             Column(modifier = Modifier.weight(1f).imePadding().clipToBounds()) {
                 MessageList(
+                    onQuote = { selected -> quoteSource=selected.originalMessageId to selected.segmentIndex; pendingQuote=com.rhodes.privatechat.shared.model.MessageQuote(senderName=if(selected.isMe) profile.nickname.ifBlank { "我" } else selected.senderName, isUser=selected.isMe, text=selected.content).normalized(); if(selected.content.length>2000) android.widget.Toast.makeText(ctx,"引用已截取前2000字符",android.widget.Toast.LENGTH_SHORT).show() },
                     displaySessionKey = groupId,
                     messages = uiMessages,
                     listState = listState,
@@ -368,6 +383,7 @@ fun GroupDetailScreen(viewModel: MainViewModel, groupName: String, onBack: () ->
                     }
                 }
                 ChatInputBar(
+                    quote=pendingQuote, onCancelQuote={pendingQuote=null},
                     text = inputText,
                     onTextChange = { inputText = it },
                     onSend = { text ->
@@ -387,12 +403,14 @@ fun GroupDetailScreen(viewModel: MainViewModel, groupName: String, onBack: () ->
                             scrollToLatestRequest += 1L
                             messageSaving = true
                             val submittedText = inputText
+                            val submittedQuote = pendingQuote
                             val saveReceipt = com.rhodes.privatechat.util.MessagePersistenceReceipt { saved ->
-                                if (saved) inputText = com.rhodes.privatechat.util.preserveEditedDraft(inputText, submittedText)
+                                if (saved) { inputText = com.rhodes.privatechat.util.preserveEditedDraft(inputText, submittedText); if(pendingQuote === submittedQuote) pendingQuote=null }
                                 messageSaving = false
                             }
                             viewModel.groupChatViewModel.sendGroupMessage(
                                 groupId, groupName, text, currentMode,
+                                quoteJson = submittedQuote?.encoded(),
                                 onMessageSent = { saveReceipt.complete(true) },
                                 onResponseComplete = { saveReceipt.complete(false) }
                             )
@@ -408,11 +426,11 @@ fun GroupDetailScreen(viewModel: MainViewModel, groupName: String, onBack: () ->
                         MenuChip("送礼", AccentOrange) { showGiftDialog = true }
                         MenuChip("相册", Primary) {
                             if (visionReady) MainActivity.pickImage { pendingImageUri = it }
-                            else android.widget.Toast.makeText(ctx, "图片聊天需要先设置识图模型，请在模型设置中填写识图地址、模型名和密钥。", android.widget.Toast.LENGTH_LONG).show()
+                            else android.widget.Toast.makeText(ctx, settings.visionConfigurationError().orEmpty(), android.widget.Toast.LENGTH_LONG).show()
                         }
                         MenuChip("拍照", Primary) {
                             if (visionReady) MainActivity.takePhoto { pendingImageUri = it }
-                            else android.widget.Toast.makeText(ctx, "图片聊天需要先设置识图模型，请在模型设置中填写识图地址、模型名和密钥。", android.widget.Toast.LENGTH_LONG).show()
+                            else android.widget.Toast.makeText(ctx, settings.visionConfigurationError().orEmpty(), android.widget.Toast.LENGTH_LONG).show()
                         }
                         MenuChip(if (recognizingVoice) "识别中…" else if (recordingVoice) "停止录音" else "录音", if (recordingVoice) ErrorRed else Primary) {
                             if (recognizingVoice) {

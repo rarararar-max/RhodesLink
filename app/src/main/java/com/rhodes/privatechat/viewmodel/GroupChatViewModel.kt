@@ -1,6 +1,9 @@
 package com.rhodes.privatechat.viewmodel
 
+import com.rhodes.privatechat.shared.model.contextContent
+import com.rhodes.privatechat.shared.model.MessageQuote
 import com.rhodes.privatechat.shared.modelgateway.hasVisionConfiguration
+import com.rhodes.privatechat.shared.modelgateway.visionConfigurationError
 import android.util.Log
 import android.content.Context
 import com.rhodes.privatechat.MainActivity
@@ -813,7 +816,7 @@ class GroupChatViewModel(
             }
     }
 
-    fun sendGroupMessage(groupSessionId: String, groupName: String, text: String, mode: String = "online", autoSpeak: Boolean = false, isAuto: Boolean = false, autoGeneration: Long? = null, autoPlanToken: String? = null, autoPlanRevision: Long? = null, userMessageAlreadyStored: Boolean = false, sourceMessageId: Long? = null, retryMessageId: Long? = null, replyTurnIdOverride: String? = null, replyLeaseTokenOverride: String? = null, onReplyTurnClaimed: suspend () -> Unit = {}, onMessageSent: () -> Unit = {}, onResponseComplete: (Boolean) -> Unit = {}) {
+    fun sendGroupMessage(groupSessionId: String, groupName: String, text: String, mode: String = "online", autoSpeak: Boolean = false, isAuto: Boolean = false, autoGeneration: Long? = null, autoPlanToken: String? = null, autoPlanRevision: Long? = null, userMessageAlreadyStored: Boolean = false, sourceMessageId: Long? = null, retryMessageId: Long? = null, replyTurnIdOverride: String? = null, replyLeaseTokenOverride: String? = null, onReplyTurnClaimed: suspend () -> Unit = {}, onMessageSent: () -> Unit = {}, quoteJson: String? = null, onResponseComplete: (Boolean) -> Unit = {}) {
         val sendAttemptId = UUID.randomUUID().toString().take(8)
         if (!isAuto) {
             DebugLogger.diagnostic("GroupChat/SendRequested", "groupId=$groupSessionId, textLength=${text.length}, mode=$mode, alreadyStored=$userMessageAlreadyStored")
@@ -872,7 +875,7 @@ class GroupChatViewModel(
                     repository.sendMessageAndCreateReplyTurn(groupSessionId, ChatMessage(
                         id = userMsgId, sessionId = groupSessionId,
                         senderName = "我", content = text, type = "text", mode = mode,
-                        timestamp = userMessageTimestamp, isMe = true
+                        timestamp = userMessageTimestamp, isMe = true, quoteJson = MessageQuote.parse(quoteJson)?.encoded()
                     ), com.rhodes.privatechat.shared.model.ReplyTurn(
                         replyTurnId, groupSessionId, "group", "manual", userMsgId, "", mode,
                         "pending", 0, turnNow, "", 0, null, "", turnNow, turnNow, 0,
@@ -985,8 +988,8 @@ class GroupChatViewModel(
                     pendingUserMessageIds[groupSessionId]?.removeAll(batchIds)
                     if (ids.size > 1) {
                         "用户连续补充了以下消息，请按顺序视为同一轮表达并综合回应：\n" +
-                            batch.mapIndexed { index, message -> "[${index + 1}] ${message.content}" }.joinToString("\n")
-                    } else text
+                            batch.mapIndexed { index, message -> "[${index + 1}] ${message.contextContent()}" }.joinToString("\n")
+                    } else batch.firstOrNull()?.contextContent() ?: text
                 } else {
                     batchIds = emptySet()
                     text
@@ -1450,7 +1453,7 @@ class GroupChatViewModel(
                 if (!isAuto && batchIds.isEmpty() && !userMessageAlreadyStored && allHistory.lastOrNull()?.isMe == true) {
                     allHistory.removeAt(allHistory.lastIndex)
                 }
-                 val apiMessages = mutableListOf(AiMessage("system", systemWithCustomProtocol))
+                 val apiMessages = mutableListOf(AiMessage("system", systemWithCustomProtocol + "\n" + MessageQuote.PROMPT_RULE))
                 allHistory.forEach { msg ->
                         val formatted = formatGroupHistoryForPrompt(msg, activeMembers.map { member -> member.name }.toSet())
                     if (formatted.isNotBlank()) {
@@ -1482,7 +1485,7 @@ class GroupChatViewModel(
                 if (!isAuto) {
                     val userMsg = when {
                         autoSpeak -> "（群聊已空闲一段时间，干员们自然地闲聊起来，无需等待用户发言。）"
-                        userMessageAlreadyStored || retryMessageId != null -> text
+                        userMessageAlreadyStored || retryMessageId != null -> (retryMessageId ?: sourceMessageId)?.let { repository.getMessageById(it) }?.takeIf { it.isMe && it.quoteJson != null }?.contextContent() ?: text
                         else -> requestText
                     }
                     val transitionContext = pendingModeTransition.takeIf { it.isNotBlank() }
@@ -1942,9 +1945,9 @@ class GroupChatViewModel(
         if (msg.type == "gift_reply_failed") return ""
         if (msg.type == "gift_hidden") return giftPromptText(msg.content)
         if (msg.type == "image" && msg.isMe) return formatGroupImageForPrompt(msg)
-        if (msg.isMe) return "用户：${msg.content}"
+        if (msg.isMe) return "用户：${msg.contextContent()}"
         if (msg.type == "system") return "系统：${msg.content}"
-        if (msg.type != "ai_json") return "${msg.senderName}：${msg.content}"
+        if (msg.type != "ai_json") return "${msg.senderName}：${msg.contextContent()}"
         return try {
             val items = extractGroupResults(msg.content)
             if (items.isNotEmpty()) {
@@ -2011,9 +2014,9 @@ class GroupChatViewModel(
         if (msg.type == "gift_hidden") return giftPromptText(msg.content).take(limit)
         if (msg.type == "image" && msg.isMe) return formatGroupImageForPrompt(msg).take(limit)
         if (!msg.isMe && msg.type != "ai_json") return ""
-        if (msg.isMe) return "用户：${msg.content.take(limit)}"
-        if (msg.type == "system") return "系统：${msg.content.take(limit)}"
-        if (msg.type != "ai_json") return "${msg.senderName}：${msg.content.take(limit)}"
+        if (msg.isMe) return "用户：${msg.contextContent(300,limit)}"
+        if (msg.type == "system") return "系统：${msg.contextContent()}"
+        if (msg.type != "ai_json") return "${msg.senderName}：${msg.contextContent()}"
         return try {
             val items = extractGroupResults(msg.content)
                 .filterIndexed { index, _ -> !isGroupSegmentRecalled(msg.content, index) }
@@ -2185,7 +2188,7 @@ class GroupChatViewModel(
             return
         }
         if (!isVisionConfigured()) {
-            _lastSendError.value = "图片聊天需要先设置识图模型，请在模型设置中填写识图地址、模型名和密钥。"
+            _lastSendError.value = settings.visionConfigurationError().orEmpty()
             persistenceReceipt.complete(false)
             return
         }

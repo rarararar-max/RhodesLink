@@ -28,6 +28,14 @@ class ManualReplyWorker(context: Context, params: WorkerParameters) : CoroutineW
             if (turnId != null) {
                 val current = repository.replyTurns.get(turnId) ?: return Result.success()
                 if (current.status == ReplyTurnStatus.SUCCEEDED) return Result.success()
+                val touchSource = current.sourceMessageId?.let { repository.getMessageById(it) }
+                if (current.surface == "private" && touchSource != null && com.rhodes.privatechat.shared.model.BodyTouchRecords.decode(touchSource.content) != null) {
+                    // Gesture updates are time-sensitive. A killed/failed foreground turn is
+                    // explicitly retryable by the user, never replayed minutes later by a worker.
+                    repository.cancelReplyTurnForSource(current.sessionId, touchSource.id)
+                    repository.updateMessageType(touchSource.id, "send_failed")
+                    return Result.success()
+                }
                 val token = UUID.randomUUID().toString()
                 val claimed = repository.replyTurns.claim(turnId, token, System.currentTimeMillis(), System.currentTimeMillis() + 180_000L)
                     ?: return Result.retry()

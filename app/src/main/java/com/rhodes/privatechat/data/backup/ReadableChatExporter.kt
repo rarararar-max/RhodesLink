@@ -34,7 +34,7 @@ object ReadableChatExporter {
     }
 
     private fun visible(message: ChatMessage): String {
-        val content = if (message.type == "ai_json") visibleAiSegments(message.content) else message.content
+        val content = if (message.type == "ai_json") visibleAiSegments(message.content) else com.rhodes.privatechat.shared.model.BodyTouchRecords.visible(message.content)
         return content.replace(Regex("\\{\\{[A-Z0-9_]+\\}\\}"), "").trim()
     }
 

@@ -546,7 +546,7 @@ fun ModelSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                     visionTestResult = ""
                 }
                 if (visionMode == "auto") {
-                    Text(if (automaticImages) "已自动复用对话模型的厂商、模型和密钥；旧的独立识图配置仍保留。"
+                    Text(if (automaticImages) "已自动复用对话模型的厂商、模型和密钥，无需先测试聊天；旧的独立识图配置仍保留。"
                         else "当前型号尚未验证图片识别能力，请选择已验证的型号或使用独立识图配置。", fontSize = 12.sp, color = TextSecondary)
                     TestButton("测试自动识图", testing == "vision", visionTestResult, onClick = ::testVision)
                 } else {

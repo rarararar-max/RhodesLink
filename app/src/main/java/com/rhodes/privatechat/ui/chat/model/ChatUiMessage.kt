@@ -37,4 +37,5 @@ data class ChatUiMessage(
     val segmentIndex: Int = -1,
     /** Whether this bubble originated from an ai_json segment and may reveal progressively. */
     val isAiSegment: Boolean = false,
+    val quoteJson: String? = null,
 )

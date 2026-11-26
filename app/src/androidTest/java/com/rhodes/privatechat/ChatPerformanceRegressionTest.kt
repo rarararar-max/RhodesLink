@@ -52,9 +52,9 @@ class ChatPerformanceRegressionTest {
             val db = com.rhodes.privatechat.shared.db.RhodesDatabase(driver)
             db.transaction {
                 (1L..1000L).forEach { id ->
-                    db.chatMessagesQueries.insertMessage(id, "window", "", "凯尔希", "reply", "text", "offline", "", "", "", "", "", 0L, 1000L + id / 3, 0L)
+                    db.chatMessagesQueries.insertMessage(id, "window", "", "凯尔希", "reply", "text", "offline", "", "", "", "", "", 0L, 1000L + id / 3, 0L, null)
                 }
-                db.chatMessagesQueries.insertMessage(1001L, "other", "", "凯尔希", "other", "text", "offline", "", "", "", "", "", 0L, 1166L, 0L)
+                db.chatMessagesQueries.insertMessage(1001L, "other", "", "凯尔希", "other", "text", "offline", "", "", "", "", "", 0L, 1166L, 0L, null)
             }
             val target = db.chatMessagesQueries.getMessageById(500L).executeAsOne()
             val before = db.chatMessagesQueries.getMessagesBefore("window", target.timestamp, target.timestamp, 500L, 25L).executeAsList()

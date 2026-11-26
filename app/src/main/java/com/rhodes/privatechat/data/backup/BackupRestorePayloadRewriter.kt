@@ -24,6 +24,10 @@ object BackupRestorePayloadRewriter {
                 sessions = payload.content.sessions?.map { it.copy(avatarUri = uri(it.avatarUri)) },
                 messages = payload.content.messages?.map { it.copy(content = content(it.content)) },
                 settings = payload.content.settings?.toMutableMap()?.apply {
+                    keys.filter { it.startsWith("body_touch_config_") }.toList().forEach { key ->
+                        val config = com.rhodes.privatechat.shared.model.BodyTouchCodec.decode(this[key].orEmpty().removePrefix("s:"))
+                        this[key] = "s:" + com.rhodes.privatechat.shared.model.BodyTouchCodec.encode(config.mapImages(::uri))
+                    }
                     this["user_avatar_uri"] = this["user_avatar_uri"]?.let { value ->
                         if (value.startsWith("s:")) "s:${uri(value.removePrefix("s:"))}" else uri(value)
                     }.orEmpty()

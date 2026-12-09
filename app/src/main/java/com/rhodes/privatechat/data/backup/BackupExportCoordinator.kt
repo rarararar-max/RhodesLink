@@ -48,6 +48,21 @@ class BackupExportCoordinator(
         includeMedia: Boolean,
         onProgress: (BackupExportProgress) -> Unit = {},
     ): BackupExportResult {
+        val temporaryImages = mutableListOf<File>()
+        try {
+            return exportWithTemporaryImages(destination, selection, includeMedia, onProgress, temporaryImages)
+        } finally {
+            temporaryImages.forEach { it.delete() }
+        }
+    }
+
+    private suspend fun exportWithTemporaryImages(
+        destination: Uri,
+        selection: BackupContentSelection,
+        includeMedia: Boolean,
+        onProgress: (BackupExportProgress) -> Unit,
+        temporaryImages: MutableList<File>,
+    ): BackupExportResult {
         var exportStage = "snapshot"
         onProgress(BackupExportProgress(BackupExportStage.SNAPSHOT, "正在读取备份数据"))
         val coroutineContext = currentCoroutineContext()
@@ -67,7 +82,7 @@ class BackupExportCoordinator(
         DebugLogger.diagnostic("Backup/Export", "stage=snapshot,status=done,elapsedMs=${android.os.SystemClock.elapsedRealtime() - snapshotStarted},lastPart=$snapshotPart")
         exportStage = "media"
         onProgress(BackupExportProgress(BackupExportStage.MEDIA, "正在整理本机图片"))
-        val (payload, media) = if (includeMedia) BackupMediaCollector(context).attachCollectedMedia(snapshot)
+        val (payload, media) = if (includeMedia) BackupMediaCollector(context).attachCollectedMedia(copyLegacyTouchImages(snapshot, temporaryImages))
         else snapshot to BackupMediaCollector.Result(emptyList(), emptyList(), emptyList())
         val dir = File(context.cacheDir, "backup-exports")
         check(dir.exists() || dir.mkdirs()) { "无法创建备份缓存目录" }
@@ -120,4 +135,28 @@ class BackupExportCoordinator(
             throw error
         }
     }
+
+    private suspend fun copyLegacyTouchImages(payload: BackupPayload, temporaryImages: MutableList<File>): BackupPayload {
+        val settings = payload.content.settings?.toMutableMap() ?: return payload
+        val copies = mutableMapOf<String, String>()
+        for ((key, encoded) in settings.toMap()) {
+            if (!key.startsWith("body_touch_config_")) continue
+            val config = com.rhodes.privatechat.shared.model.BodyTouchCodec.decode(encoded.removePrefix("s:"))
+            for (value in listOf(config.frontImage, config.backImage)) {
+                if (!value.startsWith("content://") || value in copies) continue
+                copies[value] = try {
+                    val local = com.rhodes.privatechat.ui.bodytouch.importBodyTouchImage(context, Uri.parse(value))
+                    temporaryImages += File(requireNotNull(Uri.parse(local).path))
+                    local
+                } catch (error: kotlinx.coroutines.CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    value
+                }
+            }
+            settings[key] = "s:" + com.rhodes.privatechat.shared.model.BodyTouchCodec.encode(config.mapImages { copies[it] ?: it })
+        }
+        return payload.copy(content = payload.content.copy(settings = settings))
+    }
+
 }

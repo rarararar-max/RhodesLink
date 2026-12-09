@@ -886,11 +886,11 @@ ${recentTalk.takeLast(6).joinToString("\n").ifBlank { "暂无" }}
         }
     }
 
-    private suspend fun sendProactiveMessage(op: Operator): Boolean {
-        if (!settings.autoAiEnabled) return false
-        if (!settings.getOperatorMsgPermission(op.id)) return false
-        if (!settings.idleProactiveChatEnabled) return false
-        if (getApiKey().isBlank()) return false
+    private suspend fun sendProactiveMessage(op: Operator): Long? {
+        if (!settings.autoAiEnabled) return null
+        if (!settings.getOperatorMsgPermission(op.id)) return null
+        if (!settings.idleProactiveChatEnabled) return null
+        if (getApiKey().isBlank()) return null
         val profile = getUserProfile()
         val nowMillis = System.currentTimeMillis()
         val now = sharedUtils.beijingPromptTime(nowMillis)
@@ -899,7 +899,7 @@ ${recentTalk.takeLast(6).joinToString("\n").ifBlank { "暂无" }}
         val proactiveContext = buildProactiveContext(history, nowMillis)
         if (proactiveContext == null) {
             DebugLogger.log("Proactive", "跳过主动消息: op=${op.id}, 缺少可用聊天上下文")
-            return false
+            return null
         }
         // 构建替换映射
         val shortTerm = repository.getShortTermMemory(session.id)
@@ -1053,6 +1053,8 @@ ${recentTalk.takeLast(6).joinToString("\n").ifBlank { "暂无" }}
                 if (retriedText.isNotBlank() && !proactiveSimilarToLastAi(retriedText, lastAi)) {
                     normalized = retried
                     dialogueText = retriedText
+                } else {
+                    return null
                 }
             }
             val raw = json.encodeToString(com.rhodes.privatechat.shared.model.OfflineModeResponse.serializer(), normalized)
@@ -1083,14 +1085,14 @@ ${recentTalk.takeLast(6).joinToString("\n").ifBlank { "暂无" }}
                 if (currentSession.value?.id != session.id) {
                     repository.incrementUnread(session.id)
                 }
-                return true
+                return msgId
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             DebugLogger.log("Proactive/Error", "主动消息生成失败: ${e.message ?: e.javaClass.simpleName}")
         }
-        return false
+        return null
     }
 
     /**
@@ -1258,17 +1260,23 @@ ${recentTalk.takeLast(6).joinToString("\n").ifBlank { "暂无" }}
         val nowMs = System.currentTimeMillis()
         val lastUser = repository.getLastUserMessageTime(session.id)
         if (isOperatorQuietAfterUser(lastUser, nowMs)) {
-            return skip("你刚发过消息，静默${settings.proactiveQuietAfterUserMinutes}分钟内不打扰")
+            DailyPlanDiagnostics.recordResult(getApplication(), cycle, "$label 延后：你刚发过消息")
+            return ScheduledMomentDeliveryResult.RETRYABLE_FAILURE
         }
         if (isOperatorQuietAfterLastMessage(session.lastTime, nowMs)) {
             DebugLogger.log("Proactive", "跳过主动消息: op=${op.id}, 距上次对话不足${settings.proactiveMinGapMinutes}分钟")
-            return skip("距上次对话不足${settings.proactiveMinGapMinutes}分钟")
+            DailyPlanDiagnostics.recordResult(getApplication(), cycle, "$label 延后：距上次对话不足${settings.proactiveMinGapMinutes}分钟")
+            return ScheduledMomentDeliveryResult.RETRYABLE_FAILURE
         }
         val deliveryKey = "private:$cycle:$operatorId:$deliveryId"
         val claimedAt = System.currentTimeMillis()
         if (!repository.claimDailyDelivery(deliveryKey, claimedAt)) return ScheduledMomentDeliveryResult.SUCCEEDED
-        val sent = sendProactiveMessage(op)
-        if (sent) {
+        val responseId = sendProactiveMessage(op)
+        val sent = responseId != null
+        if (responseId != null) {
+            if (deliveryId == DailyContentScheduler.DELIVERY_FIRST) {
+                settings.putLong("daily_content_private_first_message_${cycle}_$operatorId", responseId)
+            }
             settings.putBoolean(key, true)
             settings.putInt(sentKey, settings.getInt(sentKey, 0) + 1)
             settings.putInt(perOperatorKey, settings.getInt(perOperatorKey, 0) + 1)
@@ -1314,14 +1322,15 @@ ${recentTalk.takeLast(6).joinToString("\n").ifBlank { "暂无" }}
         val session = repository.getSessionByOperator(op.id) ?: return ScheduledMomentDeliveryResult.SKIPPED
         val messages = repository.getMessagesSync(session.id).filter { it.type != "system" }
         val last = messages.lastOrNull() ?: return ScheduledMomentDeliveryResult.SKIPPED
-        if (last.isMe || last.type != "ai_json") {
+        val firstMessageId = settings.getLong("daily_content_private_first_message_${cycle}_$operatorId", 0L)
+        if (last.id != firstMessageId || last.isMe || last.type != "ai_json") {
             DailyPlanDiagnostics.recordResult(getApplication(), cycle, "${op.name}补一句 取消：你已经回复了")
             return ScheduledMomentDeliveryResult.SKIPPED
         }
         if (System.currentTimeMillis() - last.timestamp > FOLLOW_UP_WINDOW_MS) return ScheduledMomentDeliveryResult.SKIPPED
         val previous = proactiveMessageText(last)
         if (previous.isBlank()) return ScheduledMomentDeliveryResult.SKIPPED
-        val sent = sendProactiveFollowUp(op, session, previous)
+        val sent = sendProactiveFollowUp(op, session, previous, last.id)
         if (sent) {
             settings.putBoolean(key, true)
             settings.putInt(sentKey, settings.getInt(sentKey, 0) + 1)
@@ -1331,7 +1340,7 @@ ${recentTalk.takeLast(6).joinToString("\n").ifBlank { "暂无" }}
     }
 
     /** 补一句的生成。刻意不走完整主动消息模板：只要一句新信息，不做状态卡、不重复问候。 */
-    private suspend fun sendProactiveFollowUp(op: Operator, session: ChatSession, previousText: String): Boolean {
+    private suspend fun sendProactiveFollowUp(op: Operator, session: ChatSession, previousText: String, previousMessageId: Long): Boolean {
         if (getApiKey().isBlank()) return false
         val turnState = settings.getPrivateTurnState(session.id)
         val system = """
@@ -1384,6 +1393,8 @@ ${recentTalk.takeLast(6).joinToString("\n").ifBlank { "暂无" }}
             location = turnState?.location.orEmpty(),
             segments = listOf(com.rhodes.privatechat.shared.model.Segment(type = "dialogue", content = line)),
         )
+        val latest = repository.getRecentMessagesSync(session.id, 1).lastOrNull()
+        if (latest?.id != previousMessageId) return false
         val msgId = repository.getNextMessageId()
         repository.sendMessage(session.id, ChatMessage(
             id = msgId, sessionId = session.id, senderName = op.name,

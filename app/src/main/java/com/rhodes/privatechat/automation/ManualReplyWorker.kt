@@ -28,6 +28,7 @@ class ManualReplyWorker(context: Context, params: WorkerParameters) : CoroutineW
             if (turnId != null) {
                 val current = repository.replyTurns.get(turnId) ?: return Result.success()
                 if (current.status == ReplyTurnStatus.SUCCEEDED) return Result.success()
+                if (current.status == "cancelled") return Result.success()
                 val touchSource = current.sourceMessageId?.let { repository.getMessageById(it) }
                 if (current.surface == "private" && touchSource != null && com.rhodes.privatechat.shared.model.BodyTouchRecords.decode(touchSource.content) != null) {
                     // Gesture updates are time-sensitive. A killed/failed foreground turn is
@@ -65,27 +66,39 @@ class ManualReplyWorker(context: Context, params: WorkerParameters) : CoroutineW
             val isGroup = inputData.getBoolean("isGroup", false)
             val message = repository.getMessageById(messageId)?.takeIf { it.sessionId == sessionId && it.isMe }
                 ?: return Result.success()
-            // Upgrades can still have old WorkManager input. Convert it to the durable turn
-            // protocol instead of guessing completion from the timestamp of another AI row.
-            val legacyTurnId = "${if (isGroup) "group" else "private"}:$sessionId:$messageId"
+            val settings = get<SettingsRepository>(SettingsRepository::class.java)
+            if (message.timestamp < settings.getSessionRestartAt(sessionId)) return Result.success()
+            if (com.rhodes.privatechat.shared.model.BodyTouchRecords.decode(message.content) != null) return Result.success()
             val now = System.currentTimeMillis()
-            repository.createReplyTurn(com.rhodes.privatechat.shared.model.ReplyTurn(
-                legacyTurnId, sessionId, if (isGroup) "group" else "private",
-                if (message.type == "image") "image" else if (message.type == "gift_hidden" || message.type == "gift_reply_failed") "gift" else "manual",
-                messageId, "", message.mode, "pending", 0, now, "", 0, null, "", now, now, 0,
-            ))
+            val existing = repository.replyTurns.getBySource(sessionId, messageId)
+            val legacyTurnId = existing?.id ?: "${if (isGroup) "group" else "private"}:$sessionId:$messageId"
+            if (existing == null) {
+                // An old work item carries no reply ID. Avoid reviving an old or superseded
+                // turn when the conversation has already moved on.
+                if (now - message.timestamp > 24 * 60 * 60_000L) return Result.success()
+                val later = repository.messages.getMessagesAfterPosition(sessionId, message.timestamp, message.id, 100)
+                if (later.any { it.isMe || it.type == "ai_json" || it.type == "text" }) return Result.success()
+                repository.createReplyTurn(com.rhodes.privatechat.shared.model.ReplyTurn(
+                    legacyTurnId, sessionId, if (isGroup) "group" else "private",
+                    if (message.type == "image") "image" else if (message.type == "gift_hidden" || message.type == "gift_reply_failed") "gift" else "manual",
+                    messageId, "", message.mode, "pending", 0, now, "", 0, null, "", now, now, 0,
+                ))
+            }
             val token = UUID.randomUUID().toString()
             val claimed = repository.replyTurns.claim(legacyTurnId, token, now, now + 180_000L) ?: return Result.success()
             ownedTurnId = legacyTurnId
             ownedToken = token
-            val settings = get<SettingsRepository>(SettingsRepository::class.java)
             val viewModel = MainViewModel(
                 applicationContext as Application, repository, settings,
                 get<AppStateHolder>(AppStateHolder::class.java), get<SharedUtils>(SharedUtils::class.java),
                 get<OperatorStateUpdater>(OperatorStateUpdater::class.java), startBackgroundWork = false
             )
             val completed = suspendCancellableCoroutine { continuation ->
-                if (isGroup) viewModel.resumeGroupReply(sessionId, messageId, onComplete = { if (continuation.isActive) continuation.resume(it) }, replyTurnId = legacyTurnId, replyLeaseToken = token)
+                if (claimed.triggerKind == "image") {
+                    val onComplete: (Boolean) -> Unit = { if (continuation.isActive) continuation.resume(it) }
+                    if (isGroup) viewModel.resumeGroupImageReply(sessionId, messageId, onComplete, token)
+                    else viewModel.resumePrivateImageReply(sessionId, messageId, onComplete, token)
+                } else if (isGroup) viewModel.resumeGroupReply(sessionId, messageId, onComplete = { if (continuation.isActive) continuation.resume(it) }, replyTurnId = legacyTurnId, replyLeaseToken = token)
                 else viewModel.resumePrivateReply(sessionId, messageId, onComplete = { if (continuation.isActive) continuation.resume(it) }, replyTurnId = legacyTurnId, replyLeaseToken = token)
             }
             if (BackupRestoreMaintenance.active) return Result.success()

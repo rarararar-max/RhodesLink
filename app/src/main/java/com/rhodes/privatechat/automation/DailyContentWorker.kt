@@ -27,7 +27,6 @@ class DailyContentWorker(context: Context, params: WorkerParameters) : Coroutine
                 DailyContentScheduler.ensureTodayPlanSuspending(applicationContext, repository, settings)
                 return Result.success()
             }
-            DailyContentScheduler.ensureTodayPlanSuspending(applicationContext, repository, settings)
             val viewModel = MainViewModel(
                 applicationContext as Application, repository, settings,
                 get<AppStateHolder>(AppStateHolder::class.java), get<SharedUtils>(SharedUtils::class.java),
@@ -42,6 +41,12 @@ class DailyContentWorker(context: Context, params: WorkerParameters) : Coroutine
                 DebugLogger.diagnostic("DailyContent/CrossDayDrop", "type=${inputData.getString("type")},operatorId=$operatorId,deliveryId=$deliveryId,cycle=$cycle,now=${DailyContentScheduler.cycleId()}")
                 return Result.success()
             }
+            val type = inputData.getString("type")
+            if ((type == DailyContentScheduler.TYPE_PRIVATE || type == DailyContentScheduler.TYPE_PRIVATE_FOLLOW_UP) &&
+                DailyContentScheduler.isQuietHour(System.currentTimeMillis(), settings)
+            ) {
+                return if (type == DailyContentScheduler.TYPE_PRIVATE) Result.retry() else Result.success()
+            }
             val result = when (inputData.getString("type")) {
                 DailyContentScheduler.TYPE_MOMENT -> viewModel.deliverScheduledMoment(operatorId, cycle, deliveryId)
                 DailyContentScheduler.TYPE_PRIVATE -> viewModel.deliverScheduledPrivate(operatorId, cycle, deliveryId)
@@ -50,6 +55,8 @@ class DailyContentWorker(context: Context, params: WorkerParameters) : Coroutine
             }
             if (BackupRestoreMaintenance.active) return Result.success()
             if (result == ScheduledMomentDeliveryResult.RETRYABLE_FAILURE) Result.retry() else Result.success()
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
         } catch (_: Exception) {
             Result.retry()
         }

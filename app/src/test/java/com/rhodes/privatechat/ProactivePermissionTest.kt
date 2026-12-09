@@ -47,4 +47,18 @@ class ProactivePermissionTest {
             )
         }
     }
+
+    @Test
+    fun dailyPlanSpreadsDeliveryBeyondTheFirstHour() {
+        val start = 1_800_000_000_000L
+        val hour = 60 * 60_000L
+        val slots = (1..100).map { operator ->
+            com.rhodes.privatechat.automation.DailyContentScheduler.scheduledTime(
+                start, start + 24 * hour, "private:operator_$operator:0", start
+            )
+        }
+        assertTrue(slots.all { it in (start + hour / 2) until (start + 24 * hour - hour / 2) })
+        assertTrue(slots.max() - slots.min() > 12 * hour)
+    }
+
 }

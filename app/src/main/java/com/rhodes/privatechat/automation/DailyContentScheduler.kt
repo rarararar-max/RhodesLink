@@ -17,6 +17,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.util.Calendar
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
@@ -35,12 +41,15 @@ object DailyContentScheduler {
     private const val PLAN_WORK = "daily-content-plan"
     private val zone = TimeZone.getTimeZone("Asia/Shanghai")
 
+    private val planMutex = Mutex()
+    @Serializable
+    private data class Delivery(val type: String, val operatorId: String, val id: String, val at: Long)
+
     fun schedulePlanner(context: Context) {
         val now = System.currentTimeMillis()
         val next = nextCycleStart(now)
-        val request = PeriodicWorkRequestBuilder<DailyContentWorker>(24, TimeUnit.HOURS)
+        val request = PeriodicWorkRequestBuilder<DailyContentWorker>(6, TimeUnit.HOURS)
             .setInitialDelay((next - now).coerceAtLeast(0), TimeUnit.MILLISECONDS)
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setInputData(workDataOf("type" to TYPE_PLAN))
             .build()
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(PLAN_WORK, ExistingPeriodicWorkPolicy.UPDATE, request)
@@ -56,16 +65,31 @@ object DailyContentScheduler {
      * died on the 50s prompt_build timeout - proven by the thread dump taken at that timeout.
      */
     suspend fun ensureTodayPlanSuspending(context: Context, repository: ChatRepository, settings: SettingsRepository) {
+        planMutex.withLock { ensurePlanLocked(context, repository, settings) }
+    }
+
+    private suspend fun ensurePlanLocked(context: Context, repository: ChatRepository, settings: SettingsRepository, replaceCancelled: Boolean = false) {
         if (!settings.autoAiEnabled) return
-        val cycle = cycleId()
-        if (settings.getBoolean("daily_content_planned_$cycle", false)) return
         val now = System.currentTimeMillis()
+        val cycle = cycleId(now)
+        val planKey = "daily_content_deliveries_$cycle"
+        val plannedKey = "daily_content_planned_$cycle"
+        val saved = settings.getString(planKey, "")
+        if (saved.isNotEmpty()) {
+            Json.decodeFromString<List<Delivery>>(saved).forEach { enqueueIfMissing(context, cycle, it, now) }
+            settings.putBoolean(plannedKey, true)
+            return
+        }
+        // Plans from older builds have no persisted delivery list. Their existing work can finish normally.
+        if (settings.getBoolean(plannedKey, false)) return
+        settings.remove("daily_content_deliveries_${cycleId(now - TimeUnit.DAYS.toMillis(2))}")
+        val deliveries = mutableListOf<Delivery>()
         val operators = repository.getAllOperatorsSync()
         val cycleStart = cycleStart(now)
         val cycleEnd = cycleStart + TimeUnit.DAYS.toMillis(1)
         operators.filter { settings.getOperatorDynPermission(it.id) }.forEach { op ->
             repeat(settings.dailyMomentTarget) { index ->
-                schedule(context, TYPE_MOMENT, op.id, index.toString(), scheduledTime(cycleStart, cycleEnd, "moment:${op.id}:$index", now))
+                deliveries += Delivery(TYPE_MOMENT, op.id, index.toString(), scheduledTime(cycleStart, cycleEnd, "moment:${op.id}:$index", now))
             }
         }
         val dispatchedOperatorIds = repository.getActiveDispatches()
@@ -84,7 +108,7 @@ object DailyContentScheduler {
         val budget = proactiveBudgetFor(cycleEnd - now, settings.dailyProactiveMax)
         val perOperatorMax = settings.proactivePerOperatorDailyMax.coerceAtLeast(1)
         val secondSlots = if (perOperatorMax >= 2 && budget >= 4) (budget * 25 / 100).coerceAtLeast(1) else 0
-        val speakers = candidates.take((budget - secondSlots).coerceAtLeast(1))
+        val speakers = candidates.take((budget - secondSlots).coerceAtLeast(0))
         val firstDeliveryAt = mutableListOf<Pair<String, Long>>()
         val planEntries = mutableListOf<String>()
         fun timeLabel(at: Long): String =
@@ -93,7 +117,7 @@ object DailyContentScheduler {
             val at = avoidQuietHours(scheduledTime(cycleStart, cycleEnd, "private:${op.id}:$index", now), cycleEnd, settings, now)
             firstDeliveryAt += op.id to at
             planEntries += "${timeLabel(at)} ${op.name} 第1条"
-            schedule(context, TYPE_PRIVATE, op.id, DELIVERY_FIRST, at)
+            deliveries += Delivery(TYPE_PRIVATE, op.id, DELIVERY_FIRST, at)
         }
         // 第二句：与第一句至少间隔 45 分钟，且仍然避开免打扰时段。
         firstDeliveryAt.shuffled().take(secondSlots).forEachIndexed { index, (opId, firstAt) ->
@@ -103,7 +127,7 @@ object DailyContentScheduler {
             val adjusted = avoidQuietHours(at, cycleEnd, settings, now)
             if (adjusted >= firstAt + TimeUnit.MINUTES.toMillis(SECOND_MESSAGE_MIN_GAP_MINUTES / 2)) {
                 planEntries += "${timeLabel(adjusted)} ${operators.firstOrNull { it.id == opId }?.name ?: opId} 第2条"
-                schedule(context, TYPE_PRIVATE, opId, DELIVERY_SECOND, adjusted)
+                deliveries += Delivery(TYPE_PRIVATE, opId, DELIVERY_SECOND, adjusted)
             }
         }
         // 补一句：紧跟在某条主动消息之后 3~10 分钟，概率由设置决定。用户回复了就会在投递时取消。
@@ -116,7 +140,7 @@ object DailyContentScheduler {
                 if (at <= cycleEnd - TimeUnit.MINUTES.toMillis(5)) {
                     // 每个角色每天最多一条补句，所以投递编号可以用固定值，取消计划时才枚举得出来。
                     planEntries += "${timeLabel(at)} ${operators.firstOrNull { it.id == opId }?.name ?: opId} 补一句"
-                    schedule(context, TYPE_PRIVATE_FOLLOW_UP, opId, DELIVERY_FOLLOW_UP, at)
+                    deliveries += Delivery(TYPE_PRIVATE_FOLLOW_UP, opId, DELIVERY_FOLLOW_UP, at)
                 }
             }
         }
@@ -126,7 +150,21 @@ object DailyContentScheduler {
             if (planEntries.isEmpty()) listOf("今天没有安排任何主动消息（检查自动内容、主动私聊开关与角色权限）")
             else planEntries.sorted(),
         )
-        settings.putBoolean("daily_content_planned_$cycle", true)
+        settings.putString(planKey, Json.encodeToString(deliveries))
+        deliveries.forEach { enqueueIfMissing(context, cycle, it, now, replaceCancelled) }
+        settings.putBoolean(plannedKey, true)
+    }
+
+    private suspend fun enqueueIfMissing(context: Context, cycle: String, delivery: Delivery, now: Long, replaceCancelled: Boolean = false) = withContext(Dispatchers.IO) {
+        val workManager = WorkManager.getInstance(context)
+        val name = workName(cycle, delivery.type, delivery.operatorId, delivery.id)
+        // Finished work includes intentional skips and cancellations.
+        val work = workManager.getWorkInfosForUniqueWork(name).get()
+        if (work.isEmpty() || (replaceCancelled && work.all { it.state.isFinished })) {
+            val at = if (delivery.at >= now || delivery.type == TYPE_MOMENT) delivery.at else
+                now + TimeUnit.MINUTES.toMillis(5L + (delivery.operatorId.hashCode().toLong() and Long.MAX_VALUE) % 30L)
+            if (cycleId(at) == cycle) schedule(context, cycle, delivery.type, delivery.operatorId, delivery.id, at)
+        }
     }
 
     /** Replaces only today's pending deliveries after the user saves new automatic-content settings. */
@@ -135,23 +173,28 @@ object DailyContentScheduler {
 
     /** Suspend form; also avoids the old nested runBlocking (this wrapping ensureTodayPlan). */
     suspend fun rebuildTodayPlanSuspending(context: Context, repository: ChatRepository, settings: SettingsRepository) {
+        planMutex.withLock { rebuildPlanLocked(context, repository, settings) }
+    }
+
+    private suspend fun rebuildPlanLocked(context: Context, repository: ChatRepository, settings: SettingsRepository) = withContext(Dispatchers.IO) {
         val cycle = cycleId()
         val operators = repository.getAllOperatorsSync()
         val workManager = WorkManager.getInstance(context)
         operators.forEach { op ->
             // dailyMomentTarget is capped at three, so these cover every possible old plan.
-            repeat(3) { index -> workManager.cancelUniqueWork(workName(cycle, TYPE_MOMENT, op.id, index.toString())) }
+            repeat(3) { index -> workManager.cancelUniqueWork(workName(cycle, TYPE_MOMENT, op.id, index.toString())).result.get() }
             cancelPrivateDeliveries(workManager, cycle, op.id)
         }
         settings.remove("daily_content_planned_$cycle")
-        ensureTodayPlanSuspending(context, repository, settings)
+        settings.remove("daily_content_deliveries_$cycle")
+        ensurePlanLocked(context, repository, settings, replaceCancelled = true)
     }
 
     /** 取消当天某个角色的全部主动消息投递（第一句、第二句、补句）。 */
-    private fun cancelPrivateDeliveries(workManager: WorkManager, cycle: String, operatorId: String) {
+    private suspend fun cancelPrivateDeliveries(workManager: WorkManager, cycle: String, operatorId: String) = withContext(Dispatchers.IO) {
         listOf(DELIVERY_FIRST, DELIVERY_SECOND, DELIVERY_FOLLOW_UP).forEach { deliveryId ->
-            workManager.cancelUniqueWork(workName(cycle, TYPE_PRIVATE, operatorId, deliveryId))
-            workManager.cancelUniqueWork(workName(cycle, TYPE_PRIVATE_FOLLOW_UP, operatorId, deliveryId))
+            workManager.cancelUniqueWork(workName(cycle, TYPE_PRIVATE, operatorId, deliveryId)).result.get()
+            workManager.cancelUniqueWork(workName(cycle, TYPE_PRIVATE_FOLLOW_UP, operatorId, deliveryId)).result.get()
         }
     }
 
@@ -199,8 +242,7 @@ object DailyContentScheduler {
             repository.getShortTermMemory(session.id) != null || repository.getLongTermImpression(operatorId) != null)
     }
 
-    private fun schedule(context: Context, type: String, operatorId: String, deliveryId: String, scheduledAt: Long) {
-        val cycle = cycleId()
+    private fun schedule(context: Context, cycle: String, type: String, operatorId: String, deliveryId: String, scheduledAt: Long) {
         val name = workName(cycle, type, operatorId, deliveryId)
         val request = OneTimeWorkRequestBuilder<DailyContentWorker>()
             .setInitialDelay((scheduledAt - System.currentTimeMillis()).coerceAtLeast(0), TimeUnit.MILLISECONDS)
@@ -208,7 +250,7 @@ object DailyContentScheduler {
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setInputData(workDataOf("type" to type, "operatorId" to operatorId, "deliveryId" to deliveryId, "cycle" to cycle))
             .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, request)
+        WorkManager.getInstance(context).enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, request).result.get()
     }
 
     private fun workName(cycle: String, type: String, operatorId: String, deliveryId: String) =
@@ -226,9 +268,9 @@ object DailyContentScheduler {
 
     private fun nextCycleStart(now: Long): Long = cycleStart(now).let { if (it > now) it else it + TimeUnit.DAYS.toMillis(1) }
 
-    private fun scheduledTime(start: Long, end: Long, seed: String, now: Long): Long {
+    internal fun scheduledTime(start: Long, end: Long, seed: String, now: Long): Long {
         val span = end - start - TimeUnit.HOURS.toMillis(1)
-        val offset = (seed.hashCode().toLong() and Long.MAX_VALUE) % span
+        val offset = java.util.Random(seed.hashCode().toLong()).nextLong().ushr(1) % span
         val planned = start + TimeUnit.MINUTES.toMillis(30L) + offset
         if (planned >= now) return planned
 
@@ -240,17 +282,25 @@ object DailyContentScheduler {
         return recoveryStart + ((seed.hashCode().toLong() and Long.MAX_VALUE) % (recoveryEnd - recoveryStart))
     }
 
-    private fun avoidQuietHours(at: Long, cycleEnd: Long, settings: SettingsRepository, now: Long): Long {
-        if (!settings.quietHoursEnabled) return at
-        val cal = Calendar.getInstance(zone).apply { timeInMillis = at }
-        val hour = cal.get(Calendar.HOUR_OF_DAY)
-        val quiet = when {
-            settings.quietHoursStart == settings.quietHoursEnd -> false
-            settings.quietHoursStart < settings.quietHoursEnd -> hour in settings.quietHoursStart until settings.quietHoursEnd
-            else -> hour >= settings.quietHoursStart || hour < settings.quietHoursEnd
+    fun isQuietHour(at: Long, settings: SettingsRepository): Boolean {
+        if (!settings.quietHoursEnabled) return false
+        val hour = Calendar.getInstance(zone).apply { timeInMillis = at }.get(Calendar.HOUR_OF_DAY)
+        val start = settings.quietHoursStart
+        val end = settings.quietHoursEnd
+        return when {
+            start == end -> false
+            start < end -> hour in start until end
+            else -> hour >= start || hour < end
         }
-        if (!quiet) return at
-        cal.set(Calendar.HOUR_OF_DAY, settings.quietHoursEnd); cal.set(Calendar.MINUTE, 10 + (at % 40).toInt()); cal.set(Calendar.SECOND, 0)
+    }
+
+    private fun avoidQuietHours(at: Long, cycleEnd: Long, settings: SettingsRepository, now: Long): Long {
+        if (!isQuietHour(at, settings)) return at
+        val cal = Calendar.getInstance(zone).apply { timeInMillis = at }
+        if (cal.get(Calendar.HOUR_OF_DAY) >= settings.quietHoursEnd) cal.add(Calendar.DAY_OF_YEAR, 1)
+        cal.set(Calendar.HOUR_OF_DAY, settings.quietHoursEnd)
+        cal.set(Calendar.MINUTE, 10 + (at % 40).toInt())
+        cal.set(Calendar.SECOND, 0)
         return cal.timeInMillis.coerceAtMost(cycleEnd - TimeUnit.MINUTES.toMillis(10)).coerceAtLeast(now + TimeUnit.MINUTES.toMillis(2))
     }
 }
